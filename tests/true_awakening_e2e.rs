@@ -1180,8 +1180,13 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
 
     // 1. Exited supervisor PID + stale supervisor heartbeat immediately revokes live pilot
     let mut dummy_sup = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", "ping -n 8 127.0.0.1 >nul"])
+        Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1189,7 +1194,7 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
             .unwrap()
     } else {
         Command::new("sh")
-            .args(["-c", "sleep 8"])
+            .args(["-c", "sleep 30"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1197,6 +1202,10 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
             .unwrap()
     };
     let dummy_pid = dummy_sup.id();
+    assert!(
+        hydra::watchdog::is_process_alive(dummy_pid),
+        "dummy supervisor pid={dummy_pid} must be alive right after spawn"
+    );
 
     let wr = tmp.path().join("sup_death");
     let db = wr.join("eng.db");
@@ -1227,7 +1236,7 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
         offline_fixture: false,
         pilot_capable: true,
         supervisor_pid: Some(dummy_pid),
-        supervisor_heartbeat_timeout_ms: 600,
+        supervisor_heartbeat_timeout_ms: 1_500,
         trust_store_root: Some(tmp.path().join("trust")),
         treasury_root: Some(tmp.path().join("treasury")),
     };
@@ -1236,6 +1245,20 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
         run_headless_engine_worker_with_venues(wcfg, cfg, vec![Box::new(venue)], s2).await
     });
     let sup_boot = wait_for_ipc_online(&wr, "sup-death", &mut h).await;
+    let hb = EngineIpcClient::send_command(
+        &wr,
+        "sup-death",
+        EngineIpcClient::next_nonce(),
+        EngineControlCommand::SupervisorHeartbeat {
+            supervisor_pid: dummy_pid,
+        },
+    )
+    .unwrap();
+    assert!(
+        hb.ok && hb.supervisor_alive,
+        "initial supervisor heartbeat failed: {}",
+        hb.message
+    );
     let limits = pilot_limits(&account);
     let consent = restricted_pilot_consent_text(&limits);
     let act = EngineIpcClient::send_command(
@@ -1252,8 +1275,8 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
     .unwrap();
     assert!(act.ok, "activation failed: {}", act.message);
 
-    // Wait >600ms without sending SupervisorHeartbeat -> stale heartbeat revokes pilot
-    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    // Wait >1500ms without sending SupervisorHeartbeat -> stale heartbeat revokes pilot
+    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
     let st_stale = EngineIpcClient::send_command(
         &wr,
         "sup-death",
