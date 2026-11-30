@@ -15,6 +15,7 @@ use crate::{
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke, Vec2};
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 const SURFACE: Color32 = Color32::from_rgb(13, 16, 29);
 const DEEP: Color32 = Color32::from_rgb(8, 10, 20);
@@ -91,6 +92,11 @@ pub struct TreasuryWorkspace {
     testnet_qualify_rx: Option<Receiver<Result<String, String>>>,
     testnet_qualify_summary: Option<String>,
     testnet_qualify_error: Option<String>,
+
+    // Cached TrustStore readiness refreshed off the GUI thread to avoid per-frame DPAPI/disk stalls.
+    trusted_cache: Option<(String, Instant, crate::trusted_evidence::TrustedReadiness)>,
+    trusted_rx: Option<Receiver<(String, crate::trusted_evidence::TrustedReadiness)>>,
+    trusted_in_flight: bool,
 }
 
 impl Default for TreasuryWorkspace {
@@ -164,6 +170,9 @@ impl Default for TreasuryWorkspace {
             testnet_qualify_rx: None,
             testnet_qualify_summary: None,
             testnet_qualify_error: None,
+            trusted_cache: None,
+            trusted_rx: None,
+            trusted_in_flight: false,
         }
     }
 }
@@ -325,6 +334,77 @@ impl TreasuryWorkspace {
         self.loaded_strategy_cfg.is_none()
     }
 
+    pub fn invalidate_trusted_cache(&mut self) {
+        self.trusted_cache = None;
+    }
+
+    /// Non-blocking TrustStore readiness lookup for the GUI thread: drains completed background
+    /// DPAPI/disk verification results and refreshes at most once every 5s off the render thread.
+    pub fn cached_trusted_readiness(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> crate::trusted_evidence::TrustedReadiness {
+        let mut drained = None;
+        let mut disconnected = false;
+        if let Some(ref rx) = self.trusted_rx {
+            match rx.try_recv() {
+                Ok(v) => drained = Some(v),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => disconnected = true,
+            }
+        }
+        if let Some((sha, readiness)) = drained {
+            self.trusted_cache = Some((sha, Instant::now(), readiness));
+            self.trusted_in_flight = false;
+            self.trusted_rx = None;
+        } else if disconnected {
+            self.trusted_in_flight = false;
+            self.trusted_rx = None;
+        }
+
+        let active_cfg_sha = self.selected_strategy_config_sha3();
+        let needs_refresh = match &self.trusted_cache {
+            Some((sha, at, _)) => sha != &active_cfg_sha || at.elapsed() >= Duration::from_secs(5),
+            None => true,
+        };
+        if needs_refresh && !self.trusted_in_flight {
+            let (tx, rx) = mpsc::sync_channel(1);
+            self.trusted_rx = Some(rx);
+            self.trusted_in_flight = true;
+            let sha = active_cfg_sha.clone();
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hydra-trust-readiness".into())
+                .spawn(move || {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let binding = crate::trusted_evidence::DeploymentBinding::current(&sha);
+                    let readiness = crate::trusted_evidence::TrustStore::open_default()
+                        .map(|s| s.readiness(&binding, now_ms))
+                        .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
+                            build_identity: binding.build_identity.clone(),
+                            strategy_config_sha3: sha.clone(),
+                            statuses: Vec::new(),
+                            all_satisfied: false,
+                        });
+                    let _ = tx.send((sha, readiness));
+                    ctx.request_repaint();
+                });
+        }
+
+        if let Some((sha, _, cached)) = &self.trusted_cache {
+            if *sha == active_cfg_sha {
+                return cached.clone();
+            }
+        }
+        let binding = crate::trusted_evidence::DeploymentBinding::current(&active_cfg_sha);
+        crate::trusted_evidence::TrustedReadiness {
+            build_identity: binding.build_identity,
+            strategy_config_sha3: active_cfg_sha,
+            statuses: Vec::new(),
+            all_satisfied: false,
+        }
+    }
+
     pub fn readiness(&self, snapshot: Option<&TelemetrySnapshot>) -> ReadinessReport {
         ReadinessReport::evaluate(
             self.profile.as_ref(),
@@ -448,6 +528,7 @@ impl TreasuryWorkspace {
         });
         if let Some(res) = q_recv {
             self.qualify_rx = None;
+            self.invalidate_trusted_cache();
             match res {
                 Ok(summary) => {
                     self.qualify_summary = Some(summary);
@@ -471,6 +552,7 @@ impl TreasuryWorkspace {
             });
         if let Some(res) = tnq_recv {
             self.testnet_qualify_rx = None;
+            self.invalidate_trusted_cache();
             match res {
                 Ok(summary) => {
                     self.testnet_qualify_summary = Some(summary);
@@ -1197,19 +1279,10 @@ impl TreasuryWorkspace {
         readiness_gate_panel(ui, readiness);
         ui.add_space(8.0);
 
-        // Unified Trusted Evidence & Restricted Mainnet Pilot readiness (exact same verdict as CLI `pilot-readiness`).
+        // Unified Trusted Evidence & Restricted Mainnet Pilot readiness (cached off the GUI thread).
         let active_cfg_sha = self.selected_strategy_config_sha3();
         let using_default_cfg = self.is_using_default_strategy_config();
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let binding = crate::trusted_evidence::DeploymentBinding::current(&active_cfg_sha);
-        let trusted = crate::trusted_evidence::TrustStore::open_default()
-            .map(|s| s.readiness(&binding, now_ms))
-            .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
-                build_identity: binding.build_identity.clone(),
-                strategy_config_sha3: active_cfg_sha.clone(),
-                statuses: Vec::new(),
-                all_satisfied: false,
-            });
+        let trusted = self.cached_trusted_readiness(ui.ctx());
         let pilot_ready =
             trusted.all_satisfied && self.is_wallet_configured() && !self.is_suspended();
 

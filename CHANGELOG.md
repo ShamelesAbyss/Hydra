@@ -1,3 +1,14 @@
+## 2.2.1 — v2.2.1 | PERFORMANCE & STABILITY HOTFIX
+
+- **Eliminated GUI/Render Thread Stutters & Blocking Calls (`src/watchdog.rs`, `src/autonomy.rs`, `src/treasury_ui.rs`, `src/cockpit.rs`):**
+  - Moved `measure_host_resources()` / `nvidia-smi.exe` (~98 ms synchronous subprocess previously invoked on GUI ticks every 3s) onto a dedicated background thread (`hydra-host-telemetry`, 5s cadence via bounded `sync_channel(1)`) with `CREATE_NO_WINDOW` (`0x0800_0000`) on Windows (`src/watchdog.rs`), and added non-blocking `ResourceMonitor::sample_with_host()` (`src/autonomy.rs`) so frame cadence monitoring runs with zero syscalls on the UI thread.
+  - Replaced synchronous `EngineIpcClient::send_command(...)` calls on GUI ticks and operator clicks with a dedicated background IPC worker (`hydra-engine-ipc`, bounded `sync_channel(16)` + coalesced `GetState` polling).
+  - Replaced per-frame Windows DPAPI (`TrustStore::open_default().readiness(...)`) calls on every frame in `src/treasury_ui.rs` and `src/cockpit.rs` with a non-blocking 5s background-refreshed `cached_trusted_readiness()` cache automatically invalidated when strategy configs or qualification results update.
+  - Decoupled `SynapseCockpitState` SQLite queries and `PaperServiceClient::send_command(...)` polling/button actions onto background threads (`hydra-synapse-poll` and `hydra-synapse-cmd`) with request coalescing.
+- **Verification & Desktop Responsiveness (`hydra-cockpit.exe` `30,139,392` bytes, SHA-256 `b2eb3ecd3839bfef799b0abe448a82edcaf4c0eddc40f60fc30832e5c43dfa32`):**
+  - Passed `cargo fmt --all -- --check`, `cargo check --locked --all-targets --features desktop-wgpu`, `cargo check --locked --features desktop`, `autonomy::tests` (`4/4`, including `resource_monitor_sample_with_host_is_nonblocking`), `watchdog::tests` (`3/3`), and `tests/sovereign_autonomy_e2e.rs` (`5/5`).
+  - Live standalone Windows 11 GUI drill (`HYDRA — PROJECT LEVIATHAN`): `20/20` consecutive `Responding = True` samples over a 6-second runtime window spanning previous 2s/3s stall intervals (`3.08s` CPU), clean close, plus `--version` (`hydra 2.2.1`) and Testnet `--watchdog-supervisor --engine-offline-fixture` exit `0`.
+
 ## 2.2.0 — v2.2.0 | PROJECT SOVEREIGN AUTONOMY (AUTONOMOUS TESTNET & RESTRICTED MAINNET PILOT)
 
 - **Dual-Network Isolation, Wallet Auto-Discovery & Boundary Proposals (`src/treasury.rs`, `src/treasury_ui.rs`, `src/live_gate.rs`, `src/adapters/hyperliquid.rs`):**

@@ -899,14 +899,19 @@ fn query_host_memory_mb() -> (Option<u64>, Option<u64>) {
 }
 
 fn query_nvidia_gpu_telemetry() -> (Option<String>, Option<u64>, Option<u64>, Option<u32>) {
-    let Ok(out) = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=name,memory.used,memory.total,utilization.gpu",
-            "--format=csv,noheader,nounits",
-        ])
-        .stdin(Stdio::null())
-        .output()
-    else {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+        "--format=csv,noheader,nounits",
+    ])
+    .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW prevents hidden console host flashes on Windows GUI ticks.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else {
         return (None, None, None, None);
     };
     if !out.status.success() {

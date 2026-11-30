@@ -4,8 +4,9 @@ use eframe::egui::{self, Color32, FontId, Pos2, RichText, Sense, Stroke, Vec2};
 use std::{
     path::PathBuf,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -61,6 +62,15 @@ enum Workspace {
 }
 type SnapshotResponse = (PathBuf, Result<TelemetrySnapshot, String>);
 
+struct SynapsePollResult {
+    public_session: Option<crate::paper_store::PaperSessionSummary>,
+    demo_session: Option<crate::paper_store::PaperSessionSummary>,
+    recent_events: Vec<crate::synapse_bus::SynapseEvent>,
+    ipc_status: Option<crate::paper_service::PaperControlResponse>,
+    status: String,
+    error: Option<String>,
+}
+
 struct SynapseCockpitState {
     store: Option<crate::paper_store::PaperStore>,
     service_root: Option<PathBuf>,
@@ -71,6 +81,9 @@ struct SynapseCockpitState {
     recent_events: Vec<crate::synapse_bus::SynapseEvent>,
     last_seen_event_seq: u64,
     last_poll: Instant,
+    poll_rx: Option<Receiver<SynapsePollResult>>,
+    poll_in_flight: bool,
+    cmd_rx: Option<Receiver<Result<(), String>>>,
     confirm_reset_target: Option<String>,
     status: String,
     error: Option<String>,
@@ -80,7 +93,7 @@ impl Default for SynapseCockpitState {
     fn default() -> Self {
         let service_root = crate::paper_store::PaperStore::default_root().ok();
         let store = crate::paper_store::PaperStore::open_default().ok();
-        let mut s = Self {
+        Self {
             store,
             service_root,
             active_kind: crate::paper_store::PaperSessionKind::PublicPaper,
@@ -90,12 +103,13 @@ impl Default for SynapseCockpitState {
             recent_events: Vec::new(),
             last_seen_event_seq: 0,
             last_poll: Instant::now() - Duration::from_secs(5),
+            poll_rx: None,
+            poll_in_flight: false,
+            cmd_rx: None,
             confirm_reset_target: None,
             status: "IDLE · DURABLE SIMULATION STORE".into(),
             error: None,
-        };
-        s.refresh_from_store(Instant::now(), &mut [None; 7]);
-        s
+        }
     }
 }
 
@@ -108,107 +122,31 @@ impl SynapseCockpitState {
         }
     }
 
-    fn refresh_from_store(
-        &mut self,
-        frame_start: Instant,
-        research_changed_at: &mut [Option<Instant>; 7],
-    ) {
-        let Some(ref store) = self.store else {
-            self.status = "PAPER STORE UNAVAILABLE".into();
-            return;
-        };
-        match store.get_or_create_session(
-            crate::paper_store::PaperSessionKind::PublicPaper,
-            "Public Market Paper",
-            crate::paper_pipeline::SynapsePipelineConfig::default(),
-        ) {
-            Ok(s) => self.public_session = Some(s),
-            Err(e) => self.error = Some(format!("Public paper store: {e:#}")),
-        }
-        match store.get_or_create_session(
-            crate::paper_store::PaperSessionKind::OfflineDemo,
-            "Offline Synthetic Demo",
-            crate::paper_pipeline::SynapsePipelineConfig::default(),
-        ) {
-            Ok(s) => self.demo_session = Some(s),
-            Err(e) => self.error = Some(format!("Demo store: {e:#}")),
-        }
+    fn request_refresh(&mut self, ctx: &egui::Context) {
+        self.last_poll = Instant::now() - Duration::from_secs(5);
+        ctx.request_repaint();
+    }
 
-        let active_id = self.active_session().map(|s| s.session_id.clone());
-        let active_kind = self.active_kind;
-        if let Some(sid) = active_id {
-            if let Ok(evs) = store.load_recent_events(&sid, 12) {
-                let mut newest = self.last_seen_event_seq;
-                for ev in &evs {
-                    if ev.event_id > self.last_seen_event_seq {
-                        research_changed_at[ev.head.index()] = Some(frame_start);
-                    }
-                    newest = newest.max(ev.event_id);
-                }
-                self.last_seen_event_seq = newest;
-                self.recent_events = evs;
-            }
-            if active_kind == crate::paper_store::PaperSessionKind::PublicPaper {
-                if let Some(ref root) = self.service_root {
-                    match crate::paper_service::PaperServiceClient::send_command(
-                        root,
-                        &sid,
-                        crate::paper_service::PaperControlCommand::Status,
-                    ) {
-                        Ok(resp) => {
-                            self.status = if resp.fault_reason.is_some() || resp.status == "faulted"
-                            {
-                                format!(
-                                    "SERVICE FAULTED (PID {}) · cycle {}",
-                                    resp.pid, resp.cycle_count
-                                )
-                            } else if resp.paused {
-                                format!(
-                                    "SERVICE PAUSED (PID {}) · cycle {}",
-                                    resp.pid, resp.cycle_count
-                                )
-                            } else if resp.stream_connected {
-                                format!(
-                                    "WS STREAM LIVE (PID {}) · cycle {}",
-                                    resp.pid, resp.cycle_count
-                                )
-                            } else if resp.fallback_rest_active {
-                                format!(
-                                    "REST FALLBACK (PID {}) · cycle {}",
-                                    resp.pid, resp.cycle_count
-                                )
-                            } else {
-                                format!(
-                                    "SERVICE ACTIVE (PID {}) · cycle {}",
-                                    resp.pid, resp.cycle_count
-                                )
-                            };
-                            self.ipc_status = Some(resp);
-                        }
-                        Err(_) => {
-                            self.ipc_status = None;
-                            if let Some(s) = self.active_session() {
-                                self.status = format!(
-                                    "{} · {} (cycle {})",
-                                    s.kind.label(),
-                                    s.status.as_str().to_uppercase(),
-                                    s.cycle_count
-                                );
-                            }
-                        }
-                    }
-                }
-            } else {
-                self.ipc_status = None;
-                if let Some(s) = self.active_session() {
-                    self.status = format!(
-                        "SYNTHETIC FIXTURE · cycle {} ({} stored)",
-                        s.cycle_count,
-                        s.status.as_str()
-                    );
-                }
-            }
-        }
+    fn send_service_command(
+        &mut self,
+        ctx: &egui::Context,
+        root: PathBuf,
+        session_id: String,
+        cmd: crate::paper_service::PaperControlCommand,
+    ) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.cmd_rx = Some(rx);
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("hydra-synapse-cmd".into())
+            .spawn(move || {
+                let res =
+                    crate::paper_service::PaperServiceClient::send_command(&root, &session_id, cmd)
+                        .map(|_| ())
+                        .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            });
     }
 
     fn poll(
@@ -217,14 +155,206 @@ impl SynapseCockpitState {
         frame_start: Instant,
         research_changed_at: &mut [Option<Instant>; 7],
     ) {
-        if frame_start.duration_since(self.last_poll) >= Duration::from_millis(850) {
-            self.last_poll = frame_start;
-            self.refresh_from_store(frame_start, research_changed_at);
-            if self.ipc_status.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(900));
+        if let Some(ref rx) = self.cmd_rx {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.error = None;
+                    self.cmd_rx = None;
+                    self.last_poll = Instant::now() - Duration::from_secs(5);
+                }
+                Ok(Err(e)) => {
+                    self.error = Some(e);
+                    self.cmd_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.cmd_rx = None;
+                }
             }
         }
+
+        let mut drained = None;
+        let mut disconnected = false;
+        if let Some(ref rx) = self.poll_rx {
+            match rx.try_recv() {
+                Ok(res) => drained = Some(res),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => disconnected = true,
+            }
+        }
+        if let Some(res) = drained {
+            self.poll_in_flight = false;
+            self.poll_rx = None;
+            if let Some(ps) = res.public_session {
+                self.public_session = Some(ps);
+            }
+            if let Some(ds) = res.demo_session {
+                self.demo_session = Some(ds);
+            }
+            let mut newest = self.last_seen_event_seq;
+            for ev in &res.recent_events {
+                if ev.event_id > self.last_seen_event_seq {
+                    research_changed_at[ev.head.index()] = Some(frame_start);
+                }
+                newest = newest.max(ev.event_id);
+            }
+            self.last_seen_event_seq = newest;
+            self.recent_events = res.recent_events;
+            self.ipc_status = res.ipc_status;
+            self.status = res.status;
+            if let Some(err) = res.error {
+                self.error = Some(err);
+            }
+        } else if disconnected {
+            self.poll_in_flight = false;
+            self.poll_rx = None;
+        }
+
+        if frame_start.duration_since(self.last_poll) >= Duration::from_millis(1500)
+            && !self.poll_in_flight
+        {
+            self.last_poll = frame_start;
+            self.poll_in_flight = true;
+            let active_kind = self.active_kind;
+            let service_root = self.service_root.clone();
+            let (tx, rx) = mpsc::sync_channel(1);
+            self.poll_rx = Some(rx);
+            let ctx = ctx.clone();
+            let _ = std::thread::Builder::new()
+                .name("hydra-synapse-poll".into())
+                .spawn(move || {
+                    let out = (|| -> SynapsePollResult {
+                        let Ok(store) = crate::paper_store::PaperStore::open_default() else {
+                            return SynapsePollResult {
+                                public_session: None,
+                                demo_session: None,
+                                recent_events: Vec::new(),
+                                ipc_status: None,
+                                status: "PAPER STORE UNAVAILABLE".into(),
+                                error: None,
+                            };
+                        };
+                        let mut err_msg = None;
+                        let public_session = match store.get_or_create_session(
+                            crate::paper_store::PaperSessionKind::PublicPaper,
+                            "Public Market Paper",
+                            crate::paper_pipeline::SynapsePipelineConfig::default(),
+                        ) {
+                            Ok(s) => Some(s),
+                            Err(e) => {
+                                err_msg = Some(format!("Public paper store: {e:#}"));
+                                None
+                            }
+                        };
+                        let demo_session = match store.get_or_create_session(
+                            crate::paper_store::PaperSessionKind::OfflineDemo,
+                            "Offline Synthetic Demo",
+                            crate::paper_pipeline::SynapsePipelineConfig::default(),
+                        ) {
+                            Ok(s) => Some(s),
+                            Err(e) => {
+                                err_msg = Some(format!("Demo store: {e:#}"));
+                                None
+                            }
+                        };
+                        let active_sess = match active_kind {
+                            crate::paper_store::PaperSessionKind::PublicPaper => {
+                                public_session.as_ref()
+                            }
+                            crate::paper_store::PaperSessionKind::OfflineDemo => {
+                                demo_session.as_ref()
+                            }
+                            crate::paper_store::PaperSessionKind::HistoricalReplay => None,
+                        };
+                        let recent_events = active_sess
+                            .and_then(|s| store.load_recent_events(&s.session_id, 12).ok())
+                            .unwrap_or_default();
+                        let mut ipc_status = None;
+                        let mut status = "IDLE · DURABLE SIMULATION STORE".to_string();
+                        if let Some(sess) = active_sess {
+                            if active_kind == crate::paper_store::PaperSessionKind::PublicPaper {
+                                if let Some(ref root) = service_root {
+                                    match crate::paper_service::PaperServiceClient::send_command(
+                                        root,
+                                        &sess.session_id,
+                                        crate::paper_service::PaperControlCommand::Status,
+                                    ) {
+                                        Ok(resp) => {
+                                            status = if resp.fault_reason.is_some()
+                                                || resp.status == "faulted"
+                                            {
+                                                format!(
+                                                    "SERVICE FAULTED (PID {}) · cycle {}",
+                                                    resp.pid, resp.cycle_count
+                                                )
+                                            } else if resp.paused {
+                                                format!(
+                                                    "SERVICE PAUSED (PID {}) · cycle {}",
+                                                    resp.pid, resp.cycle_count
+                                                )
+                                            } else if resp.stream_connected {
+                                                format!(
+                                                    "WS STREAM LIVE (PID {}) · cycle {}",
+                                                    resp.pid, resp.cycle_count
+                                                )
+                                            } else if resp.fallback_rest_active {
+                                                format!(
+                                                    "REST FALLBACK (PID {}) · cycle {}",
+                                                    resp.pid, resp.cycle_count
+                                                )
+                                            } else {
+                                                format!(
+                                                    "SERVICE ACTIVE (PID {}) · cycle {}",
+                                                    resp.pid, resp.cycle_count
+                                                )
+                                            };
+                                            ipc_status = Some(resp);
+                                        }
+                                        Err(_) => {
+                                            status = format!(
+                                                "{} · {} (cycle {})",
+                                                sess.kind.label(),
+                                                sess.status.as_str().to_uppercase(),
+                                                sess.cycle_count
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
+                                status = format!(
+                                    "SYNTHETIC FIXTURE · cycle {} ({} stored)",
+                                    sess.cycle_count,
+                                    sess.status.as_str()
+                                );
+                            }
+                        }
+                        SynapsePollResult {
+                            public_session,
+                            demo_session,
+                            recent_events,
+                            ipc_status,
+                            status,
+                            error: err_msg,
+                        }
+                    })();
+                    let _ = tx.send(out);
+                    ctx.request_repaint();
+                });
+        }
     }
+}
+
+struct EngineIpcTaskReq {
+    is_poll: bool,
+    root: PathBuf,
+    id: String,
+    nonce: u64,
+    cmd: crate::engine_ipc::EngineControlCommand,
+}
+
+struct EngineIpcTaskResp {
+    is_poll: bool,
+    result: Result<crate::engine_ipc::EngineControlResponse, String>,
 }
 
 pub struct Cockpit {
@@ -270,9 +400,16 @@ pub struct Cockpit {
     engine_ipc_nonce: u64,
     engine_pilot_session_input: String,
     last_engine_ipc_poll: Option<Instant>,
+    engine_ipc_tx: SyncSender<EngineIpcTaskReq>,
+    engine_ipc_rx: Receiver<EngineIpcTaskResp>,
+    engine_ipc_poll_in_flight: bool,
     task_registry: crate::autonomy::TaskRegistry,
     resource_monitor: crate::autonomy::ResourceMonitor,
     last_resource_snap: Option<crate::autonomy::ResourceSnapshot>,
+    host_res_rx: Receiver<crate::watchdog::HostResourceSnapshot>,
+    cached_host_resources: Option<crate::watchdog::HostResourceSnapshot>,
+    host_targets: Arc<Mutex<(PathBuf, PathBuf)>>,
+    stop_workers: Arc<AtomicBool>,
     auto_research_rx: Option<Receiver<Result<crate::autonomy::AutonomousResearchOutcome, String>>>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
@@ -413,6 +550,62 @@ impl Cockpit {
         let selected_network = crate::treasury::TradingNetwork::Testnet;
         let engine_ipc_root = base_data_dir.join(selected_network.slug()).join("engine");
         let engine_ipc_id = format!("leviathan-{}", selected_network.slug());
+        let stop_workers = Arc::new(AtomicBool::new(false));
+        let host_targets = Arc::new(Mutex::new((engine_ipc_root.clone(), path.clone())));
+        let (host_res_tx, host_res_rx) =
+            mpsc::sync_channel::<crate::watchdog::HostResourceSnapshot>(1);
+        {
+            let targets = host_targets.clone();
+            let stop_flag = stop_workers.clone();
+            let ctx_bg = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("hydra-host-telemetry".into())
+                .spawn(move || {
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        let (root, db) = targets.lock().unwrap().clone();
+                        let snap = crate::watchdog::measure_host_resources(&root, &db);
+                        let _ = host_res_tx.try_send(snap);
+                        ctx_bg.request_repaint();
+                        for _ in 0..20 {
+                            if stop_flag.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(250));
+                        }
+                    }
+                })
+                .expect("create host telemetry worker");
+        }
+        let (engine_ipc_tx, ipc_req_rx) = mpsc::sync_channel::<EngineIpcTaskReq>(16);
+        let (ipc_resp_tx, engine_ipc_rx) = mpsc::sync_channel::<EngineIpcTaskResp>(32);
+        {
+            let stop_flag = stop_workers.clone();
+            let ctx_bg = cc.egui_ctx.clone();
+            std::thread::Builder::new()
+                .name("hydra-engine-ipc".into())
+                .spawn(move || {
+                    while let Ok(req) = ipc_req_rx.recv() {
+                        if stop_flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let result = crate::engine_ipc::EngineIpcClient::send_command(
+                            &req.root, &req.id, req.nonce, req.cmd,
+                        )
+                        .map_err(|e| format!("{e:#}"));
+                        if ipc_resp_tx
+                            .send(EngineIpcTaskResp {
+                                is_poll: req.is_poll,
+                                result,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        ctx_bg.request_repaint();
+                    }
+                })
+                .expect("create engine ipc worker");
+        }
         let mut research = crate::research_ui::ResearchWorkspace::default();
         research.set_db_path(path.clone());
         let mut app = Self {
@@ -467,9 +660,16 @@ impl Cockpit {
             engine_ipc_nonce: 1,
             engine_pilot_session_input: String::new(),
             last_engine_ipc_poll: None,
+            engine_ipc_tx,
+            engine_ipc_rx,
+            engine_ipc_poll_in_flight: false,
             task_registry: crate::autonomy::TaskRegistry::new(),
             resource_monitor: crate::autonomy::ResourceMonitor::new(60),
             last_resource_snap: None,
+            host_res_rx,
+            cached_host_resources: None,
+            host_targets,
+            stop_workers,
             auto_research_rx: None,
             last_research_outcome: None,
             auto_testnet_proof_rx: None,
@@ -1201,7 +1401,11 @@ impl Cockpit {
             .join(format!("hydra_{}.db", net.slug()));
         self.active_path = net_db.clone();
         self.database_input = net_db.display().to_string();
+        if let Ok(mut g) = self.host_targets.lock() {
+            *g = (self.engine_ipc_root.clone(), net_db);
+        }
         self.engine_ipc_state = None;
+        self.engine_ipc_poll_in_flight = false;
         self.engine_pilot_session_input.clear();
         self.pending_auto_activate = None;
         self.boundaries_proposed_for_wallet = None;
@@ -1459,6 +1663,9 @@ impl Cockpit {
                 }
             }
         }
+        while let Ok(host_snap) = self.host_res_rx.try_recv() {
+            self.cached_host_resources = Some(host_snap);
+        }
         let ui_ms = self
             .frame_stats
             .summary()
@@ -1467,9 +1674,8 @@ impl Cockpit {
             .engine_ipc_state
             .as_ref()
             .map_or(0, |s| s.tick_latency_ms);
-        self.last_resource_snap = Some(self.resource_monitor.sample(
-            &self.engine_ipc_root,
-            &self.active_path,
+        self.last_resource_snap = Some(self.resource_monitor.sample_with_host(
+            self.cached_host_resources.as_ref(),
             ui_ms,
             eng_tick_ms,
         ));
@@ -1507,12 +1713,80 @@ impl Cockpit {
         let _ = (frame_start, ui);
     }
 
+    fn drain_engine_ipc_responses(&mut self) {
+        while let Ok(msg) = self.engine_ipc_rx.try_recv() {
+            if msg.is_poll {
+                self.engine_ipc_poll_in_flight = false;
+                match msg.result {
+                    Ok(resp) => {
+                        let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
+                        let risk_sha = resp.deployed_risk_policy_sha3.clone();
+                        let strat_sha = resp.deployed_strategy_config_sha3.clone();
+                        self.engine_ipc_state = Some(resp);
+                        if sup_ready {
+                            if let Some((net, limits, consent, expected_cfg_sha, _)) =
+                                self.pending_auto_activate.take()
+                            {
+                                if net == self.selected_network {
+                                    let use_cfg_sha = if strat_sha.len() == 64 {
+                                        strat_sha
+                                    } else {
+                                        expected_cfg_sha
+                                    };
+                                    let use_risk_sha = if !risk_sha.is_empty() {
+                                        risk_sha
+                                    } else {
+                                        crate::aegis_sovereign::SovereignRiskPolicy::default()
+                                            .policy_sha3()
+                                            .unwrap_or_default()
+                                    };
+                                    self.send_activation_command(
+                                        net,
+                                        limits,
+                                        consent,
+                                        use_cfg_sha,
+                                        use_risk_sha,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        self.engine_ipc_state = None;
+                    }
+                }
+            } else {
+                match msg.result {
+                    Ok(resp) => {
+                        self.engine_ipc_notice = Some(format!(
+                            "[IPC ok={}] mode={} susp={} :: {}",
+                            resp.ok, resp.mode, resp.emergency_suspended, resp.message
+                        ));
+                        if let Some(ref sid) = resp.active_pilot_session_id {
+                            self.engine_pilot_session_input = sid.clone();
+                        } else if !resp.pilot_active {
+                            self.engine_pilot_session_input.clear();
+                        }
+                        self.engine_ipc_state = Some(resp);
+                    }
+                    Err(e) => {
+                        self.engine_ipc_notice = Some(format!("Engine IPC error: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
     fn poll_engine_ipc(&mut self, now: Instant, force: bool) {
+        self.drain_engine_ipc_responses();
         if !force
             && self
                 .last_engine_ipc_poll
                 .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
         {
+            return;
+        }
+        if self.engine_ipc_poll_in_flight {
             return;
         }
         self.last_engine_ipc_poll = Some(now);
@@ -1522,48 +1796,15 @@ impl Cockpit {
             return;
         }
         self.engine_ipc_nonce = crate::engine_ipc::EngineIpcClient::next_nonce();
-        match crate::engine_ipc::EngineIpcClient::send_command(
-            &self.engine_ipc_root,
-            &self.engine_ipc_id,
-            self.engine_ipc_nonce,
-            crate::engine_ipc::EngineControlCommand::GetState,
-        ) {
-            Ok(resp) => {
-                let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
-                let risk_sha = resp.deployed_risk_policy_sha3.clone();
-                let strat_sha = resp.deployed_strategy_config_sha3.clone();
-                self.engine_ipc_state = Some(resp);
-                if sup_ready {
-                    if let Some((net, limits, consent, expected_cfg_sha, _)) =
-                        self.pending_auto_activate.take()
-                    {
-                        if net == self.selected_network {
-                            let use_cfg_sha = if strat_sha.len() == 64 {
-                                strat_sha
-                            } else {
-                                expected_cfg_sha
-                            };
-                            let use_risk_sha = if !risk_sha.is_empty() {
-                                risk_sha
-                            } else {
-                                crate::aegis_sovereign::SovereignRiskPolicy::default()
-                                    .policy_sha3()
-                                    .unwrap_or_default()
-                            };
-                            self.send_activation_command(
-                                net,
-                                limits,
-                                consent,
-                                use_cfg_sha,
-                                use_risk_sha,
-                            );
-                        }
-                    }
-                }
-            }
-            Err(_) => {
-                self.engine_ipc_state = None;
-            }
+        let req = EngineIpcTaskReq {
+            is_poll: true,
+            root: self.engine_ipc_root.clone(),
+            id: self.engine_ipc_id.clone(),
+            nonce: self.engine_ipc_nonce,
+            cmd: crate::engine_ipc::EngineControlCommand::GetState,
+        };
+        if self.engine_ipc_tx.try_send(req).is_ok() {
+            self.engine_ipc_poll_in_flight = true;
         }
     }
 
@@ -1578,26 +1819,20 @@ impl Cockpit {
             return;
         }
         self.engine_ipc_nonce = crate::engine_ipc::EngineIpcClient::next_nonce();
-        match crate::engine_ipc::EngineIpcClient::send_command(
-            &self.engine_ipc_root,
-            &self.engine_ipc_id,
-            self.engine_ipc_nonce,
+        let req = EngineIpcTaskReq {
+            is_poll: false,
+            root: self.engine_ipc_root.clone(),
+            id: self.engine_ipc_id.clone(),
+            nonce: self.engine_ipc_nonce,
             cmd,
-        ) {
-            Ok(resp) => {
-                self.engine_ipc_notice = Some(format!(
-                    "[IPC ok={}] mode={} susp={} :: {}",
-                    resp.ok, resp.mode, resp.emergency_suspended, resp.message
-                ));
-                if let Some(ref sid) = resp.active_pilot_session_id {
-                    self.engine_pilot_session_input = sid.clone();
-                } else if !resp.pilot_active {
-                    self.engine_pilot_session_input.clear();
-                }
-                self.engine_ipc_state = Some(resp);
+        };
+        match self.engine_ipc_tx.try_send(req) {
+            Ok(()) => {
+                self.engine_ipc_notice = Some("Dispatched engine IPC command…".into());
             }
-            Err(e) => {
-                self.engine_ipc_notice = Some(format!("Engine IPC error: {e:#}"));
+            Err(_) => {
+                self.engine_ipc_notice =
+                    Some("Engine IPC command queue busy; retry shortly.".into());
             }
         }
     }
@@ -1897,16 +2132,7 @@ impl Cockpit {
             }
 
             let cfg_sha = self.treasury.selected_strategy_config_sha3();
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            let binding = crate::trusted_evidence::DeploymentBinding::current(&cfg_sha);
-            let trusted = crate::trusted_evidence::TrustStore::open_default()
-                .map(|s| s.readiness(&binding, now_ms))
-                .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
-                    build_identity: binding.build_identity.clone(),
-                    strategy_config_sha3: cfg_sha.clone(),
-                    statuses: Vec::new(),
-                    all_satisfied: false,
-                });
+            let trusted = self.treasury.cached_trusted_readiness(ui.ctx());
             let treasury_ok = self.treasury.is_wallet_configured()
                 && self
                     .treasury
@@ -2386,8 +2612,7 @@ impl Cockpit {
                         self.synapse.active_kind = kind;
                         self.synapse.last_seen_event_seq = 0;
                         self.synapse.confirm_reset_target = None;
-                        self.synapse
-                            .refresh_from_store(Instant::now(), &mut self.research_changed_at);
+                        self.synapse.request_refresh(ui.ctx());
                     }
                 }
             });
@@ -2476,26 +2701,22 @@ impl Cockpit {
                                         } else {
                                             crate::paper_service::PaperControlCommand::Pause
                                         };
-                                        match crate::paper_service::PaperServiceClient::send_command(
-                                            root,
-                                            &sess.session_id,
+                                        self.synapse.send_service_command(
+                                            ui.ctx(),
+                                            root.clone(),
+                                            sess.session_id.clone(),
                                             cmd,
-                                        ) {
-                                            Ok(_) => self.synapse.error = None,
-                                            Err(e) => self.synapse.error = Some(format!("{e:#}")),
-                                        }
+                                        );
                                     }
                                 }
                                 if ui.button("Stop Service").clicked() {
                                     if let Some(ref root) = self.synapse.service_root {
-                                        match crate::paper_service::PaperServiceClient::send_command(
-                                            root,
-                                            &sess.session_id,
+                                        self.synapse.send_service_command(
+                                            ui.ctx(),
+                                            root.clone(),
+                                            sess.session_id.clone(),
                                             crate::paper_service::PaperControlCommand::Stop,
-                                        ) {
-                                            Ok(_) => self.synapse.error = None,
-                                            Err(e) => self.synapse.error = Some(format!("{e:#}")),
-                                        }
+                                        );
                                     }
                                 }
                             }
@@ -2552,10 +2773,7 @@ impl Cockpit {
                                                         self.synapse.error = Some(format!("{e:#}"));
                                                     } else {
                                                         self.synapse.error = None;
-                                                        self.synapse.refresh_from_store(
-                                                            Instant::now(),
-                                                            &mut self.research_changed_at,
-                                                        );
+                                                        self.synapse.request_refresh(ui.ctx());
                                                     }
                                                 }
                                                 Err(e) => self.synapse.error = Some(format!("{e:#}")),
@@ -2581,10 +2799,7 @@ impl Cockpit {
                                 (&self.synapse.store, &self.synapse.service_root)
                             {
                                 match store.archive_session_guarded(root, &sess.session_id) {
-                                    Ok(()) => self.synapse.refresh_from_store(
-                                        Instant::now(),
-                                        &mut self.research_changed_at,
-                                    ),
+                                    Ok(()) => self.synapse.request_refresh(ui.ctx()),
                                     Err(e) => self.synapse.error = Some(format!("{e:#}")),
                                 }
                             }
@@ -2607,10 +2822,7 @@ impl Cockpit {
                                             self.synapse.confirm_reset_target = None;
                                             self.synapse.last_seen_event_seq = 0;
                                             self.synapse.error = None;
-                                            self.synapse.refresh_from_store(
-                                                Instant::now(),
-                                                &mut self.research_changed_at,
-                                            );
+                                            self.synapse.request_refresh(ui.ctx());
                                         }
                                         Err(e) => self.synapse.error = Some(format!("{e:#}")),
                                     }
@@ -3757,6 +3969,12 @@ impl Cockpit {
             ));
         }
         ui.separator();
+    }
+}
+
+impl Drop for Cockpit {
+    fn drop(&mut self) {
+        self.stop_workers.store(true, Ordering::Relaxed);
     }
 }
 

@@ -287,13 +287,6 @@ impl ResourceMonitor {
         ui_frame_ms: f64,
         engine_tick_ms: u64,
     ) -> ResourceSnapshot {
-        let clamped_frame = if ui_frame_ms.is_finite() && ui_frame_ms > 0.0 {
-            ui_frame_ms.clamp(1.0, 2_000.0)
-        } else {
-            16.0
-        };
-        self.frame_ema_ms = self.frame_ema_ms * 0.8 + clamped_frame * 0.2;
-
         let refresh_host = self
             .last_sample_at
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(3));
@@ -301,12 +294,47 @@ impl ResourceMonitor {
             self.cached_host = Some(crate::watchdog::measure_host_resources(root, db_path));
             self.last_sample_at = Some(Instant::now());
         }
-        let host = self
-            .cached_host
-            .as_ref()
-            .cloned()
-            .unwrap_or_else(|| crate::watchdog::measure_host_resources(root, db_path));
-        let ram_used_pct = match (host.ram_total_mb, host.ram_available_mb) {
+        let cached = self.cached_host.clone();
+        self.sample_with_host(cached.as_ref(), ui_frame_ms, engine_tick_ms)
+    }
+
+    /// Evaluates frame cadence, engine tick latency, and optional background-sampled host
+    /// telemetry without performing synchronous subprocess, disk, or kernel queries on the UI thread.
+    pub fn sample_with_host(
+        &mut self,
+        host: Option<&crate::watchdog::HostResourceSnapshot>,
+        ui_frame_ms: f64,
+        engine_tick_ms: u64,
+    ) -> ResourceSnapshot {
+        let clamped_frame = if ui_frame_ms.is_finite() && ui_frame_ms > 0.0 {
+            ui_frame_ms.clamp(1.0, 2_000.0)
+        } else {
+            16.0
+        };
+        self.frame_ema_ms = self.frame_ema_ms * 0.8 + clamped_frame * 0.2;
+
+        let fallback;
+        let resolved = match host {
+            Some(h) => h,
+            None => {
+                fallback = crate::watchdog::HostResourceSnapshot {
+                    timestamp_ms: Utc::now().timestamp_millis(),
+                    logical_cores: std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(1),
+                    ram_total_mb: None,
+                    ram_available_mb: None,
+                    available_disk_bytes: None,
+                    db_bytes: 0,
+                    gpu_name: None,
+                    vram_used_mb: None,
+                    vram_total_mb: None,
+                    gpu_utilization_pct: None,
+                };
+                &fallback
+            }
+        };
+        let ram_used_pct = match (resolved.ram_total_mb, resolved.ram_available_mb) {
             (Some(tot), Some(avail)) if tot > 0 => {
                 Some(((tot.saturating_sub(avail)) as f64 / tot as f64) * 100.0)
             }
@@ -316,21 +344,21 @@ impl ResourceMonitor {
             self.base_frame_cap,
             self.frame_ema_ms,
             engine_tick_ms,
-            host.ram_available_mb,
+            resolved.ram_available_mb,
             ram_used_pct,
         );
         ResourceSnapshot {
-            timestamp_ms: host.timestamp_ms,
-            logical_cores: host.logical_cores,
-            ram_total_mb: host.ram_total_mb,
-            ram_available_mb: host.ram_available_mb,
+            timestamp_ms: resolved.timestamp_ms,
+            logical_cores: resolved.logical_cores,
+            ram_total_mb: resolved.ram_total_mb,
+            ram_available_mb: resolved.ram_available_mb,
             ram_used_pct,
-            available_disk_mb: host.available_disk_bytes.map(|b| b / (1024 * 1024)),
-            db_size_kb: host.db_bytes / 1024,
+            available_disk_mb: resolved.available_disk_bytes.map(|b| b / (1024 * 1024)),
+            db_size_kb: resolved.db_bytes / 1024,
             ui_frame_ms: self.frame_ema_ms,
             engine_tick_ms,
-            gpu_utilization_pct: host.gpu_utilization_pct,
-            gpu_name: host.gpu_name,
+            gpu_utilization_pct: resolved.gpu_utilization_pct,
+            gpu_name: resolved.gpu_name.clone(),
             throttle,
         }
     }
@@ -948,6 +976,22 @@ mod tests {
         assert!(stressed.active);
         assert!(stressed.pause_background_research);
         assert!(stressed.recommended_frame_cap <= 30);
+    }
+
+    #[test]
+    fn resource_monitor_sample_with_host_is_nonblocking() {
+        let mut mon = ResourceMonitor::new(144);
+        let t0 = Instant::now();
+        for _ in 0..100 {
+            let snap = mon.sample_with_host(None, 7.0, 10);
+            assert!(snap.logical_cores >= 1);
+            assert!(!snap.throttle.active);
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(25),
+            "sample_with_host took {:?} across 100 iterations",
+            t0.elapsed()
+        );
     }
 
     #[test]
