@@ -12,12 +12,12 @@ use crate::engine_ipc::{EngineControlAuthority, EngineIpcServer};
 use crate::execution_recovery::InstrumentOrderConstraints;
 use crate::fang_engine::UnifiedStrategyConfig;
 use crate::live_gate::{
-    authorize_restricted_mainnet_pilot, ExecutionChannel, LiveAuthorizationRequest,
-    MainnetPilotRequest,
+    authorize_autonomous_testnet_session, authorize_restricted_mainnet_pilot, ExecutionChannel,
+    LiveAuthorizationRequest, MainnetPilotRequest, PilotGrantScope, TestnetSessionRequest,
 };
 use crate::settlement::SettlementStore;
 use crate::storage::Storage;
-use crate::treasury::{mask_address, TreasuryStore};
+use crate::treasury::{mask_address, TradingNetwork, TreasuryStore};
 use crate::trusted_evidence::TrustStore;
 use anyhow::{anyhow, ensure, Context, Result};
 use chrono::{Duration as ChronoDuration, Utc};
@@ -30,6 +30,7 @@ use tokio::time::{sleep, Duration};
 
 #[derive(Debug, Clone)]
 pub struct EngineWorkerConfig {
+    pub network: TradingNetwork,
     pub root: PathBuf,
     pub db_path: PathBuf,
     pub engine_id: String,
@@ -135,7 +136,7 @@ pub async fn run_headless_engine_worker(
     std::fs::create_dir_all(&worker_cfg.root)?;
     let treasury_store = match worker_cfg.treasury_root.as_ref() {
         Some(r) => TreasuryStore::new(r.clone()),
-        None => TreasuryStore::default_store()?,
+        None => TreasuryStore::default_store_for(worker_cfg.network)?,
     };
 
     let mut cfg = AppConfig::load_research("config/strategies.toml", None)
@@ -148,26 +149,41 @@ pub async fn run_headless_engine_worker(
         cfg.live_trading = false;
         vec![Box::new(OfflineObservationVenue)]
     } else if worker_cfg.pilot_capable {
-        let profile = treasury_store
-            .load_profile()?
-            .ok_or_else(|| anyhow!("Treasury wallet profile required for pilot-capable worker"))?;
-        let auth_req = LiveAuthorizationRequest {
-            channel: ExecutionChannel::ProductionEngine,
-            configured_live_trading: true,
-            cli_live_requested: true,
-            treasury_authorized: profile.wallet_authorized
-                && profile.risk_acknowledged
-                && treasury_store.has_protected_key()
-                && !profile.emergency_suspended,
-            emergency_suspended: profile.emergency_suspended,
-        };
-        crate::live_gate::require_live_runtime_construction(&auth_req)?;
+        let profile = treasury_store.load_profile()?.ok_or_else(|| {
+            anyhow!(
+                "{} Treasury wallet profile required for pilot-capable worker",
+                worker_cfg.network.label()
+            )
+        })?;
+        let auth_req = LiveAuthorizationRequest::from_treasury_store_at(
+            &treasury_store,
+            ExecutionChannel::ProductionEngine,
+            true,
+            true,
+        );
+        crate::live_gate::require_live_runtime_construction_at(&treasury_store, &auth_req)?;
         cfg.live_trading = true;
         cfg.hl_account_address = Some(profile.dedicated_wallet_address);
-        vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+        if worker_cfg.network.is_testnet() {
+            let mainnet_peer = TreasuryStore::default_store().ok();
+            let v = crate::adapters::hyperliquid::HyperliquidAdapter::new_testnet_from_store(
+                &cfg,
+                &treasury_store,
+                mainnet_peer.as_ref(),
+            )
+            .await?;
+            vec![Box::new(v)]
+        } else {
+            vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+        }
     } else {
         cfg.live_trading = false;
-        vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+        if worker_cfg.network.is_testnet() {
+            let v = crate::adapters::hyperliquid::HyperliquidAdapter::new_testnet(&cfg).await?;
+            vec![Box::new(v)]
+        } else {
+            vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+        }
     };
 
     run_headless_engine_worker_with_venues(worker_cfg, cfg, venues, stop).await
@@ -196,6 +212,7 @@ pub async fn run_headless_engine_worker_with_venues(
 
     let authority =
         EngineControlAuthority::new(&worker_cfg.engine_id, stop.clone(), Some(storage.clone()));
+    authority.set_network(worker_cfg.network.slug());
     {
         let mut st = authority.state.lock().unwrap();
         if !st.emergency_suspended {
@@ -212,13 +229,21 @@ pub async fn run_headless_engine_worker_with_venues(
         authority
             .pilot
             .set_supervisor_status(true, sup_alive, sup_issue);
+        authority
+            .pilot
+            .set_expected_grant_scope(Some(if worker_cfg.network.is_testnet() {
+                PilotGrantScope::TestnetSandbox
+            } else {
+                PilotGrantScope::ProductionMainnet
+            }));
     }
     authority.persist_state();
 
     let treasury_store = match worker_cfg.treasury_root.as_ref() {
         Some(r) => TreasuryStore::new(r.clone()),
-        None => TreasuryStore::default_store()?,
+        None => TreasuryStore::default_store_for(worker_cfg.network)?,
     };
+    let effective_treasury_root = treasury_store.root().to_path_buf();
     let trust_store = match worker_cfg.trust_store_root.as_ref() {
         Some(r) => TrustStore::at_root(r.clone()),
         None => TrustStore::open_default()?,
@@ -279,7 +304,10 @@ pub async fn run_headless_engine_worker_with_venues(
         Some(settlement_store),
         BTreeMap::new(),
         false,
-        worker_cfg.treasury_root.as_deref(),
+        worker_cfg
+            .treasury_root
+            .as_deref()
+            .or(Some(effective_treasury_root.as_path())),
     )
     .await?;
     engine.set_supervisor_heartbeat_timeout_ms(worker_cfg.supervisor_heartbeat_timeout_ms);
@@ -291,6 +319,59 @@ pub async fn run_headless_engine_worker_with_venues(
     authority.set_deployed_digests(loaded_strategy_sha3.clone(), loaded_risk_sha3.clone());
 
     if worker_cfg.pilot_capable {
+        let check_preconditions = |auth_for_cb: &EngineControlAuthority,
+                                   treas_cb: &TreasuryStore,
+                                   expected_strat_sha3: &str,
+                                   expected_risk_sha3: &str,
+                                   strat_sha_cb: &str,
+                                   risk_sha_cb: &str|
+         -> Result<(
+            Option<crate::treasury::TreasuryProfile>,
+            bool,
+            bool,
+        )> {
+            ensure!(
+                expected_strat_sha3.trim() == strat_sha_cb,
+                "strategy config digest mismatch (worker loaded '{}', request sent '{}')",
+                strat_sha_cb,
+                expected_strat_sha3
+            );
+            ensure!(
+                expected_risk_sha3.trim() == risk_sha_cb,
+                "risk policy digest mismatch (worker loaded '{}', request sent '{}')",
+                risk_sha_cb,
+                expected_risk_sha3
+            );
+            let snap = auth_for_cb.snapshot();
+            ensure!(
+                !snap.emergency_suspended,
+                "cannot activate session during emergency suspension"
+            );
+            ensure!(
+                !snap.breaker_latched,
+                "cannot activate session while AEGIS breaker is latched"
+            );
+            ensure!(
+                snap.unresolved_intents == 0,
+                "cannot activate session with {} unresolved intents",
+                snap.unresolved_intents
+            );
+            ensure!(
+                snap.protective_stops_verified,
+                "cannot activate session without verified protective stops"
+            );
+            let spid = snap.supervisor_pid.ok_or_else(|| {
+                anyhow!("cannot activate session without active external WatchdogSupervisor (--supervisor-pid)")
+            })?;
+            ensure!(
+                snap.supervisor_alive && crate::watchdog::is_process_alive(spid),
+                "cannot activate session: watchdog supervisor pid={spid} is not alive"
+            );
+            let profile = treas_cb.load_profile().context("load Treasury profile")?;
+            let key_present = treas_cb.has_protected_key();
+            Ok((profile, key_present, snap.emergency_suspended))
+        };
+
         let adapter_account = account_scope.clone();
         let adapter_signer = adapter_signer_scope;
         let auth_for_cb = authority.clone();
@@ -298,64 +379,58 @@ pub async fn run_headless_engine_worker_with_venues(
         let treas_cb = treasury_store.clone();
         let strat_sha_cb = loaded_strategy_sha3;
         let risk_sha_cb = loaded_risk_sha3;
-        authority.set_pilot_activator(Arc::new(
-            move |limits, consent, expected_strat_sha3, expected_risk_sha3, now_ms| {
-                ensure!(
-                    expected_strat_sha3.trim() == strat_sha_cb,
-                    "strategy config digest mismatch (worker loaded '{}', request sent '{}')",
-                    strat_sha_cb,
-                    expected_strat_sha3
-                );
-                ensure!(
-                    expected_risk_sha3.trim() == risk_sha_cb,
-                    "risk policy digest mismatch (worker loaded '{}', request sent '{}')",
-                    risk_sha_cb,
-                    expected_risk_sha3
-                );
-                let snap = auth_for_cb.snapshot();
-                ensure!(
-                    !snap.emergency_suspended,
-                    "cannot activate pilot during emergency suspension"
-                );
-                ensure!(
-                    !snap.breaker_latched,
-                    "cannot activate pilot while AEGIS breaker is latched"
-                );
-                ensure!(
-                    snap.unresolved_intents == 0,
-                    "cannot activate pilot with {} unresolved intents",
-                    snap.unresolved_intents
-                );
-                ensure!(
-                    snap.protective_stops_verified,
-                    "cannot activate pilot without verified protective stops"
-                );
-                let spid = snap.supervisor_pid.ok_or_else(|| {
-                    anyhow!("cannot activate restricted mainnet pilot without active external WatchdogSupervisor (--supervisor-pid)")
-                })?;
-                ensure!(
-                    snap.supervisor_alive && crate::watchdog::is_process_alive(spid),
-                    "cannot activate pilot: watchdog supervisor pid={spid} is not alive"
-                );
-                let profile = treas_cb
-                    .load_profile()
-                    .context("load Treasury profile")?;
-                let key_present = treas_cb.has_protected_key();
-                authorize_restricted_mainnet_pilot(MainnetPilotRequest {
-                    trust_store: &tstore_cb,
-                    strategy_config_sha3: &strat_sha_cb,
-                    risk_policy_sha3: &risk_sha_cb,
-                    limits: limits.clone(),
-                    owner_consent_statement: consent,
-                    adapter_account: &adapter_account,
-                    engine_signer: &adapter_signer,
-                    treasury_profile: profile.as_ref(),
-                    treasury_key_present: key_present,
-                    emergency_suspended: snap.emergency_suspended,
-                    now_ms,
-                })
-            },
-        ));
+        if worker_cfg.network.is_testnet() {
+            authority.set_testnet_activator(Arc::new(
+                move |limits, consent, expected_strat_sha3, expected_risk_sha3, now_ms| {
+                    let (profile, key_present, suspended) = check_preconditions(
+                        &auth_for_cb,
+                        &treas_cb,
+                        expected_strat_sha3,
+                        expected_risk_sha3,
+                        &strat_sha_cb,
+                        &risk_sha_cb,
+                    )?;
+                    authorize_autonomous_testnet_session(TestnetSessionRequest {
+                        strategy_config_sha3: &strat_sha_cb,
+                        risk_policy_sha3: &risk_sha_cb,
+                        limits: limits.clone(),
+                        owner_consent_statement: consent,
+                        adapter_account: &adapter_account,
+                        engine_signer: &adapter_signer,
+                        treasury_profile: profile.as_ref(),
+                        treasury_key_present: key_present,
+                        emergency_suspended: suspended,
+                        now_ms,
+                    })
+                },
+            ));
+        } else {
+            authority.set_pilot_activator(Arc::new(
+                move |limits, consent, expected_strat_sha3, expected_risk_sha3, now_ms| {
+                    let (profile, key_present, suspended) = check_preconditions(
+                        &auth_for_cb,
+                        &treas_cb,
+                        expected_strat_sha3,
+                        expected_risk_sha3,
+                        &strat_sha_cb,
+                        &risk_sha_cb,
+                    )?;
+                    authorize_restricted_mainnet_pilot(MainnetPilotRequest {
+                        trust_store: &tstore_cb,
+                        strategy_config_sha3: &strat_sha_cb,
+                        risk_policy_sha3: &risk_sha_cb,
+                        limits: limits.clone(),
+                        owner_consent_statement: consent,
+                        adapter_account: &adapter_account,
+                        engine_signer: &adapter_signer,
+                        treasury_profile: profile.as_ref(),
+                        treasury_key_present: key_present,
+                        emergency_suspended: suspended,
+                        now_ms,
+                    })
+                },
+            ));
+        }
     }
 
     let mut ipc_server = EngineIpcServer::start_with_authority(&worker_cfg.root, authority)?;

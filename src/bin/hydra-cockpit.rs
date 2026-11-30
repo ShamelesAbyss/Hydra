@@ -98,15 +98,32 @@ struct Options {
     /// Strictly non-production offline observation fixture mode for `--engine-worker`.
     #[arg(long, hide = true)]
     engine_offline_fixture: bool,
-    /// Enable supervised Restricted Monitored Mainnet Pilot IPC capability (still starts in OBSERVATION).
+    /// Enable supervised Restricted Monitored Mainnet Pilot or Autonomous Testnet IPC capability (still starts in OBSERVATION).
     #[arg(long, hide = true)]
     pilot_capable: bool,
+    /// Target trading network (`mainnet` or `testnet`) for `--engine-worker` and `--watchdog-supervisor --watchdog-target engine`.
+    #[arg(long, hide = true, default_value = "mainnet")]
+    network: String,
     /// External WatchdogSupervisor PID monitored independently by `--engine-worker`.
     #[arg(long, hide = true)]
     supervisor_pid: Option<u32>,
 }
 
+fn parse_trading_network(raw: &str) -> anyhow::Result<hydra::treasury::TradingNetwork> {
+    if raw.trim().eq_ignore_ascii_case("testnet") {
+        Ok(hydra::treasury::TradingNetwork::Testnet)
+    } else if raw.trim().eq_ignore_ascii_case("mainnet") {
+        Ok(hydra::treasury::TradingNetwork::Mainnet)
+    } else {
+        anyhow::bail!(
+            "invalid --network '{}': expected 'mainnet' or 'testnet'",
+            raw
+        )
+    }
+}
+
 fn run_headless_engine_worker(options: &Options) -> anyhow::Result<()> {
+    let network = parse_trading_network(&options.network)?;
     let root = match options.root.as_ref() {
         Some(r) => r.clone(),
         None => hydra::paper_store::PaperStore::default_root()?,
@@ -127,6 +144,7 @@ fn run_headless_engine_worker(options: &Options) -> anyhow::Result<()> {
         .enable_all()
         .build()?;
     let cfg = hydra::engine_worker::EngineWorkerConfig {
+        network,
         root,
         db_path,
         engine_id: options.engine_id.clone(),
@@ -155,6 +173,7 @@ fn run_headless_watchdog_supervisor(options: &Options) -> anyhow::Result<()> {
         heartbeat_timeout_ms: options.watchdog_heartbeat_ms.max(1_000),
         ..Default::default()
     };
+    let network = parse_trading_network(&options.network)?;
     let mut supervisor = hydra::watchdog::WatchdogSupervisor::acquire(&root, policy)?;
     let poll_interval = std::time::Duration::from_millis(500);
     let stop_grace = std::time::Duration::from_secs(4);
@@ -179,6 +198,8 @@ fn run_headless_watchdog_supervisor(options: &Options) -> anyhow::Result<()> {
         let hb_timeout_str = options.watchdog_heartbeat_ms.max(1_000).to_string();
         let mut owned_args: Vec<String> = vec![
             "--engine-worker".into(),
+            "--network".into(),
+            network.slug().into(),
             "--root".into(),
             root_str,
             "--db".into(),

@@ -44,6 +44,15 @@ pub struct EngineControlDescriptor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionExplanation {
+    pub timestamp_ms: i64,
+    pub symbol: String,
+    pub strategy: String,
+    pub outcome: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum EngineControlCommand {
@@ -62,6 +71,18 @@ pub enum EngineControlCommand {
         owner_consent_statement: String,
         expected_strategy_config_sha3: String,
         expected_risk_policy_sha3: String,
+    },
+    ActivateAutonomousTestnet {
+        limits: crate::live_gate::MonitoredPilotLimits,
+        owner_consent_statement: String,
+        expected_strategy_config_sha3: String,
+        expected_risk_policy_sha3: String,
+    },
+    PauseNewEntries {
+        reason: String,
+    },
+    ResumeEntries {
+        reason: String,
     },
     RevokePilot {
         reason: String,
@@ -157,6 +178,18 @@ pub struct EngineControlResponse {
     pub deployed_strategy_config_sha3: String,
     #[serde(default)]
     pub deployed_risk_policy_sha3: String,
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub entries_paused: bool,
+    #[serde(default)]
+    pub active_strategy_id: String,
+    #[serde(default)]
+    pub active_regime: String,
+    #[serde(default)]
+    pub recent_decisions: Vec<DecisionExplanation>,
+    #[serde(default)]
+    pub tick_latency_ms: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +225,12 @@ pub struct EngineAuthoritativeState {
     pub recovery_status: String,
     pub deployed_strategy_config_sha3: String,
     pub deployed_risk_policy_sha3: String,
+    pub network: String,
+    pub entries_paused: bool,
+    pub active_strategy_id: String,
+    pub active_regime: String,
+    pub recent_decisions: Vec<DecisionExplanation>,
+    pub tick_latency_ms: u64,
 }
 
 impl EngineAuthoritativeState {
@@ -228,13 +267,19 @@ impl EngineAuthoritativeState {
             recovery_status: "idle".into(),
             deployed_strategy_config_sha3: String::new(),
             deployed_risk_policy_sha3: String::new(),
+            network: "mainnet".into(),
+            entries_paused: false,
+            active_strategy_id: String::new(),
+            active_regime: String::new(),
+            recent_decisions: Vec::new(),
+            tick_latency_ms: 0,
         }
     }
 
     pub fn is_maintenance_ready(&self) -> bool {
         !matches!(
             self.mode.as_str(),
-            "AWAKENED" | "GUARDIAN" | "RESTRICTED_PILOT" | "CLOSING"
+            "AWAKENED" | "GUARDIAN" | "RESTRICTED_PILOT" | "AUTONOMOUS_TESTNET" | "CLOSING"
         ) && self.open_positions == 0
             && self.unresolved_intents == 0
     }
@@ -264,6 +309,7 @@ pub struct EngineControlAuthority {
     /// Shared restricted-pilot authority (renewal/revocation applied directly to the live grant).
     pub pilot: crate::live_gate::PilotAuthorityCell,
     pilot_activator: Arc<Mutex<Option<PilotActivationHandler>>>,
+    testnet_activator: Arc<Mutex<Option<PilotActivationHandler>>>,
 }
 
 impl EngineControlAuthority {
@@ -314,11 +360,57 @@ impl EngineControlAuthority {
             storage,
             pilot,
             pilot_activator: Arc::new(Mutex::new(None)),
+            testnet_activator: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn set_pilot_activator(&self, handler: PilotActivationHandler) {
         *self.pilot_activator.lock().unwrap() = Some(handler);
+    }
+
+    pub fn set_testnet_activator(&self, handler: PilotActivationHandler) {
+        *self.testnet_activator.lock().unwrap() = Some(handler);
+    }
+
+    pub fn set_network(&self, network: impl Into<String>) {
+        self.state.lock().unwrap().network = network.into();
+    }
+
+    pub fn set_active_strategy_and_regime(
+        &self,
+        strategy_id: impl Into<String>,
+        regime: impl Into<String>,
+    ) {
+        let mut st = self.state.lock().unwrap();
+        st.active_strategy_id = strategy_id.into();
+        st.active_regime = regime.into();
+    }
+
+    pub fn set_tick_latency_ms(&self, latency_ms: u64) {
+        self.state.lock().unwrap().tick_latency_ms = latency_ms;
+    }
+
+    pub fn record_decision(&self, item: DecisionExplanation) {
+        let mut st = self.state.lock().unwrap();
+        // Avoid spamming identical consecutive explanations every 1s tick on idle holds.
+        if let Some(last) = st.recent_decisions.last() {
+            if last.symbol == item.symbol
+                && last.strategy == item.strategy
+                && last.outcome == item.outcome
+                && last.reason == item.reason
+            {
+                return;
+            }
+        }
+        st.recent_decisions.push(item);
+        if st.recent_decisions.len() > 24 {
+            let drain = st.recent_decisions.len() - 24;
+            st.recent_decisions.drain(..drain);
+        }
+    }
+
+    pub fn is_entries_paused(&self) -> bool {
+        self.state.lock().unwrap().entries_paused || self.pilot.is_entries_paused()
     }
 
     pub fn configure_supervisor(&self, supervisor_pid: Option<u32>, started_ms: i64) {
@@ -577,6 +669,12 @@ fn fail_closed_error_response(
         controlled_close_requested: false,
         deployed_strategy_config_sha3: String::new(),
         deployed_risk_policy_sha3: String::new(),
+        network: "unknown".into(),
+        entries_paused: false,
+        active_strategy_id: String::new(),
+        active_regime: String::new(),
+        recent_decisions: Vec::new(),
+        tick_latency_ms: 0,
     }
 }
 
@@ -625,6 +723,12 @@ pub fn handle_authenticated_request(
         controlled_close_requested: st.controlled_close_requested,
         deployed_strategy_config_sha3: st.deployed_strategy_config_sha3.clone(),
         deployed_risk_policy_sha3: st.deployed_risk_policy_sha3.clone(),
+        network: st.network.clone(),
+        entries_paused: st.entries_paused,
+        active_strategy_id: st.active_strategy_id.clone(),
+        active_regime: st.active_regime.clone(),
+        recent_decisions: st.recent_decisions.clone(),
+        tick_latency_ms: st.tick_latency_ms,
     };
 
     if !constant_time_eq(expected_token_hex.as_bytes(), req.token_hex.as_bytes()) {
@@ -735,18 +839,32 @@ pub fn handle_authenticated_request(
             limits,
             owner_consent_statement,
             ..
+        }
+        | EngineControlCommand::ActivateAutonomousTestnet {
+            limits,
+            owner_consent_statement,
+            ..
         } => {
+            let is_testnet_cmd = matches!(
+                req.command,
+                EngineControlCommand::ActivateAutonomousTestnet { .. }
+            );
+            let label = if is_testnet_cmd {
+                "autonomous Testnet"
+            } else {
+                "restricted pilot"
+            };
             if state.emergency_suspended {
                 return mk_resp(
                     false,
-                    "Cannot activate restricted pilot while emergency suspension is active".into(),
+                    format!("Cannot activate {label} while emergency suspension is active"),
                     state,
                 );
             }
             if state.breaker_latched {
                 return mk_resp(
                     false,
-                    "Cannot activate restricted pilot while AEGIS breaker is latched".into(),
+                    format!("Cannot activate {label} while AEGIS breaker is latched"),
                     state,
                 );
             }
@@ -754,7 +872,7 @@ pub fn handle_authenticated_request(
                 return mk_resp(
                     false,
                     format!(
-                        "Cannot activate restricted pilot with {} unresolved intents",
+                        "Cannot activate {label} with {} unresolved intents",
                         state.unresolved_intents
                     ),
                     state,
@@ -763,24 +881,26 @@ pub fn handle_authenticated_request(
             if !state.protective_stops_verified {
                 return mk_resp(
                     false,
-                    "Cannot activate restricted pilot: protective stops not verified".into(),
+                    format!("Cannot activate {label}: protective stops not verified"),
                     state,
                 );
             }
             if !state.supervisor_pid.is_some_and(|_| state.supervisor_alive) {
                 return mk_resp(
                     false,
-                    "Cannot activate restricted pilot: active external WatchdogSupervisor required"
-                        .into(),
+                    format!("Cannot activate {label}: active external WatchdogSupervisor required"),
                     state,
                 );
             }
             if let Err(e) = limits.validate() {
                 return mk_resp(false, format!("Invalid pilot limits: {e}"), state);
             }
-            if owner_consent_statement.trim()
-                != crate::live_gate::restricted_pilot_consent_text(limits)
-            {
+            let expected_consent = if is_testnet_cmd {
+                crate::live_gate::autonomous_testnet_consent_text(limits)
+            } else {
+                crate::live_gate::restricted_pilot_consent_text(limits)
+            };
+            if owner_consent_statement.trim() != expected_consent {
                 return mk_resp(
                     false,
                     "Owner consent statement does not match required verbatim disclosure".into(),
@@ -789,9 +909,38 @@ pub fn handle_authenticated_request(
             }
             mk_resp(
                 true,
-                "Pilot activation preconditions verified; validating TrustStore".into(),
+                format!("Preconditions verified for {label}; validating authorization"),
                 state,
             )
+        }
+        EngineControlCommand::PauseNewEntries { reason } => {
+            let clean = if reason.trim().is_empty() {
+                "New entries paused by owner".to_string()
+            } else {
+                reason.trim().to_string()
+            };
+            state.entries_paused = true;
+            state.entry_block_reason = format!("entries_paused: {clean}");
+            mk_resp(true, format!("New entries paused: {clean}"), state)
+        }
+        EngineControlCommand::ResumeEntries { reason } => {
+            if state.emergency_suspended {
+                return mk_resp(
+                    false,
+                    "Cannot resume entries while emergency suspension is active".into(),
+                    state,
+                );
+            }
+            state.entries_paused = false;
+            if state.entry_block_reason.starts_with("entries_paused:") {
+                state.entry_block_reason.clear();
+            }
+            let note = if reason.trim().is_empty() {
+                "owner resume".to_string()
+            } else {
+                reason.trim().to_string()
+            };
+            mk_resp(true, format!("New entries resumed: {note}"), state)
         }
         EngineControlCommand::RevokePilot { reason } => {
             state.active_pilot_session_id = None;
@@ -1055,23 +1204,72 @@ impl EngineIpcServer {
                                                     &req,
                                                     now_ms,
                                                 );
-                                                let (need_persist, shut) = if let (
-                                                    true,
-                                                    EngineControlCommand::ActivateRestrictedPilot {
+                                                let activation_params = match (r.ok, &req.command) {
+                                                    (
+                                                        true,
+                                                        EngineControlCommand::ActivateRestrictedPilot {
+                                                            limits,
+                                                            owner_consent_statement,
+                                                            expected_strategy_config_sha3,
+                                                            expected_risk_policy_sha3,
+                                                        },
+                                                    ) => Some((
+                                                        false,
                                                         limits,
                                                         owner_consent_statement,
                                                         expected_strategy_config_sha3,
                                                         expected_risk_policy_sha3,
-                                                    },
-                                                ) = (r.ok, &req.command)
+                                                    )),
+                                                    (
+                                                        true,
+                                                        EngineControlCommand::ActivateAutonomousTestnet {
+                                                            limits,
+                                                            owner_consent_statement,
+                                                            expected_strategy_config_sha3,
+                                                            expected_risk_policy_sha3,
+                                                        },
+                                                    ) => Some((
+                                                        true,
+                                                        limits,
+                                                        owner_consent_statement,
+                                                        expected_strategy_config_sha3,
+                                                        expected_risk_policy_sha3,
+                                                    )),
+                                                    _ => None,
+                                                };
+                                                let (need_persist, shut) = if let Some((
+                                                    is_testnet_cmd,
+                                                    limits,
+                                                    owner_consent_statement,
+                                                    expected_strategy_config_sha3,
+                                                    expected_risk_policy_sha3,
+                                                )) = activation_params
                                                 {
-                                                    let handler_opt = auth_c
-                                                        .pilot_activator
-                                                        .lock()
-                                                        .unwrap()
-                                                        .clone();
+                                                    let handler_opt = if is_testnet_cmd {
+                                                        auth_c
+                                                            .testnet_activator
+                                                            .lock()
+                                                            .unwrap()
+                                                            .clone()
+                                                    } else {
+                                                        auth_c
+                                                            .pilot_activator
+                                                            .lock()
+                                                            .unwrap()
+                                                            .clone()
+                                                    };
                                                     drop(st);
                                                     drop(ng);
+                                                    let target_mode = if is_testnet_cmd {
+                                                        "AUTONOMOUS_TESTNET"
+                                                    } else {
+                                                        "RESTRICTED_PILOT"
+                                                    };
+                                                    let mode_desc = if is_testnet_cmd {
+                                                        "Autonomous Testnet sandbox"
+                                                    } else {
+                                                        "Restricted monitored mainnet pilot"
+                                                    };
                                                     if let Some(handler) = handler_opt {
                                                         match (handler)(
                                                             limits,
@@ -1101,7 +1299,7 @@ impl EngineIpcServer {
                                                                     r.pilot_active = false;
                                                                     r.active_pilot_session_id =
                                                                         None;
-                                                                    r.message = "Restricted pilot activation refused: engine state changed during verification (fail-closed)".into();
+                                                                    r.message = format!("{mode_desc} activation refused: engine state changed during verification (fail-closed)");
                                                                 } else {
                                                                     let sid = grant
                                                                         .session_id()
@@ -1124,12 +1322,13 @@ impl EngineIpcServer {
                                                                     st.active_pilot_session_id =
                                                                         Some(sid.clone());
                                                                     st.mode =
-                                                                        "RESTRICTED_PILOT".into();
+                                                                        target_mode.into();
                                                                     st.account_masked =
                                                                         masked.clone();
                                                                     st.pilot_limits_summary =
                                                                         lim_sum.clone();
                                                                     st.entry_block_reason.clear();
+                                                                    st.entries_paused = false;
                                                                     st.pilot_session_remaining_secs =
                                                                         Some(
                                                                             grant
@@ -1146,10 +1345,12 @@ impl EngineIpcServer {
                                                                                 .max(0)
                                                                                 / 1_000,
                                                                         );
+                                                                    auth_c.pilot.set_entries_paused(false, None);
                                                                     auth_c.pilot.attach(grant);
                                                                     r.ok = true;
                                                                     r.mode = st.mode.clone();
                                                                     r.pilot_active = true;
+                                                                    r.entries_paused = false;
                                                                     r.active_pilot_session_id =
                                                                         Some(sid.clone());
                                                                     r.account_masked = masked;
@@ -1161,7 +1362,7 @@ impl EngineIpcServer {
                                                                     r.pilot_lease_remaining_secs =
                                                                         st.pilot_lease_remaining_secs;
                                                                     r.message = format!(
-                                                                        "Restricted monitored mainnet pilot activated (session={sid})"
+                                                                        "{mode_desc} activated (session={sid})"
                                                                     );
                                                                 }
                                                                 (false, st.shutdown_requested)
@@ -1171,7 +1372,7 @@ impl EngineIpcServer {
                                                                 r.pilot_active = false;
                                                                 r.active_pilot_session_id = None;
                                                                 r.message = format!(
-                                                                    "Restricted pilot activation refused: {e:#}"
+                                                                    "{mode_desc} activation refused: {e:#}"
                                                                 );
                                                                 let st =
                                                                     auth_c.state.lock().unwrap();
@@ -1181,7 +1382,7 @@ impl EngineIpcServer {
                                                     } else {
                                                         r.ok = false;
                                                         r.pilot_active = false;
-                                                        r.message = "ActivateRestrictedPilot refused: worker launched in non-pilot OBSERVATION mode (restart as pilot-capable supervised worker)".into();
+                                                        r.message = format!("{mode_desc} activation refused: worker not started for this network/pilot mode");
                                                         let st = auth_c.state.lock().unwrap();
                                                         (false, st.shutdown_requested)
                                                     }
@@ -1197,6 +1398,24 @@ impl EngineIpcServer {
                                                                 st.supervisor_alive,
                                                                 None,
                                                             );
+                                                        }
+                                                        EngineControlCommand::PauseNewEntries {
+                                                            reason,
+                                                        } if r.ok => {
+                                                            auth_c.pilot.set_entries_paused(
+                                                                true,
+                                                                Some(reason.clone()),
+                                                            );
+                                                            r.entries_paused = true;
+                                                        }
+                                                        EngineControlCommand::ResumeEntries {
+                                                            ..
+                                                        } if r.ok => {
+                                                            auth_c.pilot.set_entries_paused(
+                                                                false,
+                                                                None,
+                                                            );
+                                                            r.entries_paused = false;
                                                         }
                                                         EngineControlCommand::RevokePilot {
                                                             reason,

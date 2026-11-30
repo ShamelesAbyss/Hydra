@@ -43,6 +43,7 @@ pub enum StrategyFamily {
     RsiDivergence,
     TrendContinuation,
     VolatilityBreakout,
+    FundingAwareCarry,
     BoundedGrid,
 }
 
@@ -142,6 +143,24 @@ pub fn default_strategy_registry() -> Vec<StrategyDescriptor> {
             ],
             research_provenance: "Hydra Project Omniscience range-compression breakout".into(),
             activation_requirement: "Recent bar range > 1.35x prior ATR median".into(),
+            research_only: false,
+        },
+        StrategyDescriptor {
+            id: "funding_aware_carry".into(),
+            version: REGISTRY_VERSION.into(),
+            family: StrategyFamily::FundingAwareCarry,
+            supported_regimes: vec![
+                InferredRegime::MeanRevertingRange,
+                InferredRegime::TrendingUp,
+                InferredRegime::TrendingDown,
+            ],
+            risk_constraints: vec![
+                "Refuses when funding_bps_1h is missing, stale, or non-finite".into(),
+                "Mandatory stop-loss & after-cost carry edge clearance".into(),
+            ],
+            research_provenance:
+                "Hydra Sovereign Autonomy funding-carry dislocation harvesting (counter-crowding)".into(),
+            activation_requirement: "Genuine |funding_bps_1h| >= 1.5 bps & net 8h carry > cost + 2 bps".into(),
             research_only: false,
         },
         StrategyDescriptor {
@@ -325,6 +344,7 @@ impl Default for UnifiedStrategyConfig {
                 StrategyFamily::RsiDivergence,
                 StrategyFamily::TrendContinuation,
                 StrategyFamily::VolatilityBreakout,
+                StrategyFamily::FundingAwareCarry,
             ],
             fast_ema: 4,
             slow_ema: 12,
@@ -771,6 +791,64 @@ impl FangUnifiedPlanner {
                             }
                         }
                     }
+                    StrategyFamily::FundingAwareCarry => {
+                        let strat_id = "funding_aware_carry";
+                        let (conf, det) = weight_for(strat_id);
+                        if det {
+                            continue;
+                        }
+                        let Some(funding_bps) = input
+                            .microstructure
+                            .get(sym)
+                            .and_then(|ms| ms.funding_bps_1h)
+                            .filter(|f| f.is_finite())
+                        else {
+                            continue;
+                        };
+                        if funding_bps.abs() < 1.5 {
+                            continue;
+                        }
+                        // Harvest elevated funding without fighting a strong aligned momentum trend.
+                        let side = if funding_bps >= 1.5
+                            && !matches!(regime, InferredRegime::TrendingUp)
+                        {
+                            Side::Short
+                        } else if funding_bps <= -1.5
+                            && !matches!(regime, InferredRegime::TrendingDown)
+                        {
+                            Side::Long
+                        } else {
+                            continue;
+                        };
+                        let carry_edge_bps = funding_bps.abs() * 8.0 - cfg.round_trip_cost_bps;
+                        if carry_edge_bps <= 2.0 || carry_edge_bps < cfg.min_expected_edge_bps {
+                            continue;
+                        }
+                        let sl = match side {
+                            Side::Long => last_close * (1.0 - sl_pct),
+                            Side::Short => last_close * (1.0 + sl_pct),
+                        };
+                        let tp = compute_adaptive_take_profit(last_close, side, tp_pct, atr_pct);
+                        candidates.push(PlanCandidate {
+                            id: format!("{}-{sym}-{strat_id}", input.correlation_id),
+                            signal: Signal {
+                                strategy: strat_id.into(),
+                                venue: "hyperliquid".into(),
+                                symbol: sym.clone(),
+                                side,
+                                confidence: (conf * 0.95).clamp(0.35, 0.88),
+                                expected_edge_bps: carry_edge_bps,
+                                stop_price: sl,
+                                take_profit: tp,
+                                reason: format!(
+                                    "FANG funding carry ({funding_bps:+.2} bps/h, 8h net {carry_edge_bps:.1} bps)"
+                                ),
+                                created_at,
+                            },
+                            reference_price: last_close,
+                            requested_notional: base_notional,
+                        });
+                    }
                     StrategyFamily::BoundedGrid => {}
                 }
             }
@@ -824,7 +902,8 @@ mod tests {
     #[test]
     fn strategy_registry_and_trailing_state_machines_are_deterministic() {
         let reg = default_strategy_registry();
-        assert_eq!(reg.len(), 7);
+        assert_eq!(reg.len(), 8);
+        assert!(reg.iter().any(|d| d.id == "funding_aware_carry"));
         assert!(reg
             .iter()
             .any(|d| d.id == "adaptive_ema_anchor" && d.research_provenance.contains("Passivbot")));

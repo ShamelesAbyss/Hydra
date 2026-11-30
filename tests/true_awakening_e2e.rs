@@ -696,6 +696,7 @@ async fn end_to_end_supervised_pilot_activation_execution_settlement_cognition_l
 
     let stop = Arc::new(AtomicBool::new(false));
     let w_cfg = EngineWorkerConfig {
+        network: hydra::treasury::TradingNetwork::Mainnet,
         root: work_root.clone(),
         db_path: db_path.clone(),
         engine_id: "e2e-pilot".into(),
@@ -954,6 +955,7 @@ async fn pilot_activation_refuses_unsupervised_non_pilot_wrong_consent_digest_an
         let venue = ControlledProdVenue::new(st, &account, &signer, true);
         let stop = Arc::new(AtomicBool::new(false));
         let wcfg = EngineWorkerConfig {
+            network: hydra::treasury::TradingNetwork::Mainnet,
             root: wr.clone(),
             db_path: db,
             engine_id: "unsup".into(),
@@ -1029,6 +1031,7 @@ async fn pilot_activation_refuses_unsupervised_non_pilot_wrong_consent_digest_an
         }));
         let venue = ControlledProdVenue::new(st, &account, &signer, false);
         let wcfg = EngineWorkerConfig {
+            network: hydra::treasury::TradingNetwork::Mainnet,
             root: wr.clone(),
             db_path: db,
             engine_id: "nonpilot".into(),
@@ -1089,6 +1092,7 @@ async fn pilot_activation_refuses_unsupervised_non_pilot_wrong_consent_digest_an
         let venue = ControlledProdVenue::new(st, &account, &signer, true);
         let stop = Arc::new(AtomicBool::new(false));
         let wcfg = EngineWorkerConfig {
+            network: hydra::treasury::TradingNetwork::Mainnet,
             root: wr.clone(),
             db_path: db,
             engine_id: "badargs".into(),
@@ -1212,6 +1216,7 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
     let venue = ControlledProdVenue::new(st.clone(), &account, &signer, true);
     let stop = Arc::new(AtomicBool::new(false));
     let wcfg = EngineWorkerConfig {
+        network: hydra::treasury::TradingNetwork::Mainnet,
         root: wr.clone(),
         db_path: db.clone(),
         engine_id: "sup-death".into(),

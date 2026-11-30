@@ -346,6 +346,8 @@ pub enum Command {
         strategy_config: Option<PathBuf>,
         #[arg(long)]
         pilot_capable: bool,
+        #[arg(long, default_value = "mainnet")]
+        network: String,
         #[arg(long, default_value_t = 30_000)]
         watchdog_heartbeat_ms: i64,
         #[arg(long, hide = true)]
@@ -372,6 +374,8 @@ pub enum Command {
         offline_fixture: bool,
         #[arg(long)]
         pilot_capable: bool,
+        #[arg(long, default_value = "mainnet")]
+        network: String,
         #[arg(long)]
         supervisor_pid: Option<u32>,
         #[arg(long, default_value_t = 30_000)]
@@ -1082,10 +1086,21 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         strategy_config,
         offline_fixture,
         pilot_capable,
+        network,
         supervisor_pid,
         supervisor_heartbeat_ms,
     } = &cli.cmd
     {
+        let parsed_net = if network.trim().eq_ignore_ascii_case("testnet") {
+            crate::treasury::TradingNetwork::Testnet
+        } else if network.trim().eq_ignore_ascii_case("mainnet") {
+            crate::treasury::TradingNetwork::Mainnet
+        } else {
+            anyhow::bail!(
+                "invalid --network '{}': expected mainnet or testnet",
+                network
+            );
+        };
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_sig = stop.clone();
         let _ = ctrlc::set_handler(move || {
@@ -1097,6 +1112,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             .filter(|s| !s.is_empty())
             .collect();
         let cfg = crate::engine_worker::EngineWorkerConfig {
+            network: parsed_net,
             root: root.clone(),
             db_path: db.clone(),
             engine_id: engine_id.clone(),
@@ -1128,6 +1144,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         info_url,
         strategy_config,
         pilot_capable,
+        network,
         watchdog_heartbeat_ms,
         engine_offline_fixture,
     } = &cli.cmd
@@ -1149,6 +1166,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             let mut owned: Vec<String> = vec![
                 "--no-banner".into(),
                 "engine-worker".into(),
+                "--network".into(),
+                network.clone(),
                 "--root".into(),
                 wd_root.display().to_string(),
                 "--db".into(),

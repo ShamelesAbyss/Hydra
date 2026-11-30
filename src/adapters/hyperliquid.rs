@@ -62,6 +62,8 @@ pub struct HyperliquidAdapter {
     sz_decimals: AssetMetaCache,
     /// Shared restricted-pilot authority evaluated at the final signing/transmission boundary.
     pilot_authority: Arc<std::sync::Mutex<Option<crate::live_gate::PilotAuthorityCell>>>,
+    /// Optional explicit Treasury store root for this transport (keeps Testnet vs Mainnet vaults isolated).
+    treasury_root: Option<std::path::PathBuf>,
     #[cfg(test)]
     test_submissions: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -215,6 +217,71 @@ impl HyperliquidAdapter {
             identity_verified_at: Arc::new(Mutex::new(None)),
             sz_decimals: Arc::new(Mutex::new(std::collections::HashMap::new())),
             pilot_authority: Arc::new(std::sync::Mutex::new(None)),
+            treasury_root: None,
+            #[cfg(test)]
+            test_submissions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            #[cfg(test)]
+            test_nonce_root: None,
+        };
+        adapter.warm_meta().await;
+        Ok(adapter)
+    }
+
+    /// Construct a Hyperliquid Testnet sandbox adapter backed strictly by an isolated Testnet `TreasuryStore`.
+    /// Enforces non-overlap against any configured Mainnet `TreasuryStore`.
+    pub async fn new_testnet_from_store(
+        cfg: &AppConfig,
+        store: &crate::treasury::TreasuryStore,
+        mainnet_peer_store: Option<&crate::treasury::TreasuryStore>,
+    ) -> Result<Self> {
+        let signer = if cfg.live_trading {
+            let req = crate::live_gate::LiveAuthorizationRequest::from_treasury_store_at(
+                store,
+                crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                cfg.live_trading,
+                true,
+            );
+            crate::live_gate::require_live_runtime_construction_at(store, &req)?;
+            let auth = store
+                .open_engine_signer(crate::treasury::SigningAccessScope::EngineExclusive, false)?;
+            if let Some(peer) = mainnet_peer_store {
+                if let Ok(Some(prod_profile)) = peer.load_profile() {
+                    anyhow::ensure!(
+                        !auth
+                            .signer_address()
+                            .eq_ignore_ascii_case(&prod_profile.derived_signer_address)
+                            && !auth
+                                .wallet_address()
+                                .eq_ignore_ascii_case(&prod_profile.dedicated_wallet_address),
+                        "TestnetSandbox refused: Testnet Treasury identity must not overlap ProductionMainnet Treasury"
+                    );
+                }
+            }
+            Some(Arc::new(auth))
+        } else {
+            None
+        };
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(15))
+            .build()?;
+        let account_address = signer
+            .as_ref()
+            .map(|s| s.wallet_address().to_string())
+            .or(crate::ownership::configured_account(cfg)?);
+        tracing::info!(network="testnet", account=?account_address, "hyperliquid testnet adapter init from isolated store");
+        let adapter = Self {
+            http,
+            live_authorized: cfg.live_trading,
+            transport_class: crate::live_gate::VenueTransportClass::TestnetSandbox,
+            max_slippage_bps: cfg.risk.max_slippage_bps,
+            base_url: "https://api.hyperliquid-testnet.xyz".to_string(),
+            account_address,
+            signer,
+            identity_verified_at: Arc::new(Mutex::new(None)),
+            sz_decimals: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            pilot_authority: Arc::new(std::sync::Mutex::new(None)),
+            treasury_root: Some(store.root().to_path_buf()),
             #[cfg(test)]
             test_submissions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
@@ -261,6 +328,7 @@ impl HyperliquidAdapter {
             identity_verified_at: Arc::new(Mutex::new(None)),
             sz_decimals: Arc::new(Mutex::new(std::collections::HashMap::new())),
             pilot_authority: Arc::new(std::sync::Mutex::new(None)),
+            treasury_root: None,
             #[cfg(test)]
             test_submissions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
@@ -370,11 +438,20 @@ impl HyperliquidAdapter {
         anyhow::ensure!(self.live_authorized, "ENABLE_LIVE_TRADING=false");
         let production = self.transport_class.is_production()
             || crate::live_gate::is_production_exchange_url(&self.base_url);
-        if production && intent.reduce_only {
-            crate::live_gate::require_risk_reduction_authority(
-                crate::live_gate::ExecutionChannel::VenueAdapterDirect,
-                self.live_authorized,
-            )?;
+        if intent.reduce_only {
+            if let Some(root) = self.treasury_root.as_ref() {
+                let store = crate::treasury::TreasuryStore::new(root.clone());
+                crate::live_gate::require_risk_reduction_authority_at(
+                    &store,
+                    crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                    self.live_authorized,
+                )?;
+            } else if production {
+                crate::live_gate::require_risk_reduction_authority(
+                    crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                    self.live_authorized,
+                )?;
+            }
         }
         if let Some(journal) = journal {
             journal.verify_intent(intent)?;
@@ -428,13 +505,43 @@ impl HyperliquidAdapter {
             let notional = rust_decimal::Decimal::try_from(limit_px * sz)
                 .map_err(|_| anyhow!("rounded entry notional not representable"))?;
             let fee = (notional * rust_decimal::Decimal::new(5, 4)).round_dp(6);
+            let t_root = self.treasury_root.clone();
+            let is_testnet = self.transport_class.is_testnet();
             Some(Box::new(move || {
-                let suspended = crate::live_gate::LiveAuthorizationRequest::from_treasury_store(
-                    crate::live_gate::ExecutionChannel::VenueAdapterDirect,
-                    true,
-                    false,
-                )
-                .emergency_suspended;
+                let auth_req = if let Some(root) = t_root.as_ref() {
+                    let store = crate::treasury::TreasuryStore::new(root.clone());
+                    crate::live_gate::LiveAuthorizationRequest::from_treasury_store_at(
+                        &store,
+                        crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                        true,
+                        false,
+                    )
+                } else if is_testnet {
+                    match crate::treasury::TreasuryStore::default_testnet_store() {
+                        Ok(store) => {
+                            crate::live_gate::LiveAuthorizationRequest::from_treasury_store_at(
+                                &store,
+                                crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                                true,
+                                false,
+                            )
+                        }
+                        Err(_) => crate::live_gate::LiveAuthorizationRequest {
+                            channel: crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                            configured_live_trading: true,
+                            cli_live_requested: false,
+                            treasury_authorized: false,
+                            emergency_suspended: false,
+                        },
+                    }
+                } else {
+                    crate::live_gate::LiveAuthorizationRequest::from_treasury_store(
+                        crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                        true,
+                        false,
+                    )
+                };
+                let suspended = auth_req.emergency_suspended;
                 crate::live_gate::require_entry_mutation_authority(
                     cell.as_ref(),
                     &crate::live_gate::EntryMutationContext {
@@ -1288,7 +1395,14 @@ impl VenueAdapter for HyperliquidAdapter {
             spec.reduce_only,
             "protective stop placement MUST enforce reduce_only=true"
         );
-        if self.transport_class.is_production()
+        if let Some(root) = self.treasury_root.as_ref() {
+            let store = crate::treasury::TreasuryStore::new(root.clone());
+            crate::live_gate::require_risk_reduction_authority_at(
+                &store,
+                crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                self.live_authorized,
+            )?;
+        } else if self.transport_class.is_production()
             || crate::live_gate::is_production_exchange_url(&self.base_url)
         {
             crate::live_gate::require_risk_reduction_authority(
@@ -1346,7 +1460,14 @@ impl VenueAdapter for HyperliquidAdapter {
         _cloid: &str,
     ) -> Result<()> {
         let oid = exchange_oid.ok_or_else(|| anyhow!("exchange_oid required to cancel stop"))?;
-        if self.transport_class.is_production()
+        if let Some(root) = self.treasury_root.as_ref() {
+            let store = crate::treasury::TreasuryStore::new(root.clone());
+            crate::live_gate::require_risk_reduction_authority_at(
+                &store,
+                crate::live_gate::ExecutionChannel::VenueAdapterDirect,
+                self.live_authorized,
+            )?;
+        } else if self.transport_class.is_production()
             || crate::live_gate::is_production_exchange_url(&self.base_url)
         {
             crate::live_gate::require_risk_reduction_authority(
@@ -1591,6 +1712,7 @@ mod tests {
             identity_verified_at: Arc::new(Mutex::new(None)),
             sz_decimals: Arc::new(Mutex::new(std::collections::HashMap::new())),
             pilot_authority: Arc::new(std::sync::Mutex::new(None)),
+            treasury_root: None,
             #[cfg(test)]
             test_submissions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
@@ -1865,6 +1987,7 @@ mod tests {
                 (4, 4, Some(20)),
             )]))),
             pilot_authority: Arc::new(std::sync::Mutex::new(None)),
+            treasury_root: None,
             test_submissions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             test_nonce_root: Some(tempfile::tempdir().unwrap()),

@@ -9,6 +9,7 @@ pub mod account_stream;
 pub mod adapters;
 pub mod aegis;
 pub mod aegis_sovereign;
+pub mod autonomy;
 pub mod cli;
 #[cfg(feature = "desktop")]
 pub mod cockpit;

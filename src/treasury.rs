@@ -44,7 +44,55 @@ pub const OFFERING_ACKNOWLEDGMENT: &str =
 const PROFILE_FILE: &str = "treasury-profile.json";
 const SECRET_FILE: &str = "treasury-secret.bin";
 const MAINNET_INFO_URL: &str = "https://api.hyperliquid.xyz/info";
+const TESTNET_INFO_URL: &str = "https://api.hyperliquid-testnet.xyz/info";
 const MAX_INFO_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Strictly separated trading network selection across Testnet and Mainnet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TradingNetwork {
+    #[default]
+    Testnet,
+    Mainnet,
+}
+
+impl TradingNetwork {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Testnet => "TESTNET",
+            Self::Mainnet => "MAINNET",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Testnet => "testnet",
+            Self::Mainnet => "mainnet",
+        }
+    }
+
+    pub const fn info_url(self) -> &'static str {
+        match self {
+            Self::Testnet => TESTNET_INFO_URL,
+            Self::Mainnet => MAINNET_INFO_URL,
+        }
+    }
+
+    pub const fn ws_url(self) -> &'static str {
+        match self {
+            Self::Testnet => "wss://api.hyperliquid-testnet.xyz/ws",
+            Self::Mainnet => "wss://api.hyperliquid.xyz/ws",
+        }
+    }
+
+    pub const fn is_mainnet(self) -> bool {
+        matches!(self, Self::Mainnet)
+    }
+
+    pub const fn is_testnet(self) -> bool {
+        matches!(self, Self::Testnet)
+    }
+}
 
 /// Zeroizing secret buffer that never formats its contents in Debug or Display.
 pub struct SecretString {
@@ -370,6 +418,66 @@ impl TreasuryStore {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
             .context("XDG_STATE_HOME or HOME required for Treasury credential vault")?;
         Ok(Self::new(base.join("Hydra").join("treasury")))
+    }
+
+    /// Isolated Treasury credential store reserved exclusively for Hyperliquid Testnet.
+    pub fn default_testnet_store() -> Result<Self> {
+        #[cfg(windows)]
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .context("LOCALAPPDATA required for Testnet Treasury credential vault")?;
+        #[cfg(not(windows))]
+        let base = std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+            .context("XDG_STATE_HOME or HOME required for Testnet Treasury credential vault")?;
+        Ok(Self::new(base.join("Hydra").join("treasury_testnet")))
+    }
+
+    pub fn default_store_for(network: TradingNetwork) -> Result<Self> {
+        match network {
+            TradingNetwork::Mainnet => Self::default_store(),
+            TradingNetwork::Testnet => Self::default_testnet_store(),
+        }
+    }
+
+    /// Save validated wallet credentials into this store while strictly refusing cross-network
+    /// credential overlap against `peer_store`.
+    pub fn save_offering_for_network(
+        &self,
+        network: TradingNetwork,
+        peer_store: Option<&TreasuryStore>,
+        wallet_address: &str,
+        private_key: &str,
+        risk_acknowledged: bool,
+        wallet_authorized: bool,
+    ) -> Result<TreasuryProfile> {
+        let validated = validate_wallet_inputs(wallet_address, private_key)?;
+        if let Some(peer) = peer_store {
+            if let Ok(Some(peer_profile)) = peer.load_profile() {
+                let peer_net = match network {
+                    TradingNetwork::Mainnet => "Testnet",
+                    TradingNetwork::Testnet => "Mainnet",
+                };
+                ensure!(
+                    !validated
+                        .dedicated_wallet_address
+                        .eq_ignore_ascii_case(&peer_profile.dedicated_wallet_address)
+                        && !validated
+                            .derived_signer_address
+                            .eq_ignore_ascii_case(&peer_profile.derived_signer_address),
+                    "{} wallet/signer must be strictly isolated from configured {} Treasury identity",
+                    network.label(),
+                    peer_net
+                );
+            }
+        }
+        self.save_offering(
+            wallet_address,
+            private_key,
+            risk_acknowledged,
+            wallet_authorized,
+        )
     }
 
     pub fn root(&self) -> &Path {
@@ -866,6 +974,225 @@ pub fn verify_hyperliquid_account(
     signer_address: &str,
 ) -> Result<HyperliquidVerification> {
     verify_hyperliquid_account_at_endpoint(MAINNET_INFO_URL, wallet_address, signer_address)
+}
+
+/// Discovered exchange perp metadata + current context for autonomous onboarding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveredInstrument {
+    pub symbol: String,
+    pub sz_decimals: u8,
+    pub max_leverage: u32,
+    pub mark_px: Option<f64>,
+    pub funding_bps_1h: Option<f64>,
+}
+
+/// Full automatic account + constraint discovery snapshot for a network.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WalletDiscoverySnapshot {
+    pub network: TradingNetwork,
+    pub verification: HyperliquidVerification,
+    pub instruments: Vec<DiscoveredInstrument>,
+}
+
+/// Automatically discover account collateral, position state, and liquid instrument metadata
+/// from the selected network's public `/info` API using ONLY public addresses.
+pub fn verify_wallet_for_network(
+    network: TradingNetwork,
+    wallet_address: &str,
+    signer_address: Option<&str>,
+) -> Result<WalletDiscoverySnapshot> {
+    verify_wallet_at_endpoint(network, network.info_url(), wallet_address, signer_address)
+}
+
+/// Parameterized account + instrument discovery helper supporting local loopback test servers.
+pub fn verify_wallet_at_endpoint(
+    network: TradingNetwork,
+    info_url: &str,
+    wallet_address: &str,
+    signer_address: Option<&str>,
+) -> Result<WalletDiscoverySnapshot> {
+    let effective_signer = signer_address.unwrap_or(wallet_address);
+    let verification =
+        verify_hyperliquid_account_at_endpoint(info_url, wallet_address, effective_signer)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("create bounded Hyperliquid discovery runtime")?;
+    let instruments = rt
+        .block_on(discover_instruments_async(info_url))
+        .unwrap_or_default();
+    Ok(WalletDiscoverySnapshot {
+        network,
+        verification,
+        instruments,
+    })
+}
+
+async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInstrument>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let resp = client
+        .post(info_url)
+        .json(&serde_json::json!({"type": "metaAndAssetCtxs"}))
+        .send()
+        .await?;
+    ensure!(
+        resp.status().is_success(),
+        "metaAndAssetCtxs HTTP {}",
+        resp.status()
+    );
+    let bytes = resp.bytes().await?;
+    ensure!(
+        bytes.len() <= MAX_INFO_RESPONSE_BYTES * 2,
+        "metaAndAssetCtxs response too large"
+    );
+    let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| anyhow!("metaAndAssetCtxs response not array"))?;
+    let universe = arr
+        .first()
+        .and_then(|v| v.get("universe"))
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("metaAndAssetCtxs missing universe"))?;
+    let ctxs = arr.get(1).and_then(|v| v.as_array());
+    let mut out = Vec::new();
+    for (idx, meta) in universe.iter().enumerate() {
+        let Some(sym) = meta.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let sz_decimals = meta
+            .get("szDecimals")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u8::try_from(n).ok())
+            .unwrap_or(4);
+        let max_leverage = meta
+            .get("maxLeverage")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(10);
+        let ctx = ctxs.and_then(|c| c.get(idx));
+        let mark_px = ctx
+            .and_then(|c| c.get("markPx"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let funding_bps_1h = ctx
+            .and_then(|c| c.get("funding"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .map(|r| r * 10_000.0);
+        out.push(DiscoveredInstrument {
+            symbol: sym.to_string(),
+            sz_decimals,
+            max_leverage,
+            mark_px,
+            funding_bps_1h,
+        });
+    }
+    Ok(out)
+}
+
+/// Propose conservative, validated financial boundaries automatically scaled from discovered
+/// wallet equity and network risk profile. Fails cleanly below Hyperliquid's $10 minimum notional.
+pub fn propose_financial_boundaries(
+    network: TradingNetwork,
+    wallet_address: &str,
+    discovered_equity_usd: Decimal,
+    allowed_instruments: std::collections::BTreeSet<String>,
+    strategy_id: &str,
+) -> Result<crate::live_gate::MonitoredPilotLimits> {
+    let min_equity = Decimal::from(10u32);
+    ensure!(
+        discovered_equity_usd >= min_equity,
+        "discovered equity ${} USD is below Hyperliquid's $10 USD minimum perp order notional",
+        discovered_equity_usd.round_dp(2)
+    );
+    let wallet = canonical_account(wallet_address)?;
+    let instruments = if allowed_instruments.is_empty() {
+        ["BTC", "ETH", "SOL"]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    } else {
+        allowed_instruments
+            .into_iter()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+    let allocated = if network.is_testnet() {
+        (discovered_equity_usd * Decimal::new(80, 2))
+            .max(min_equity)
+            .min(discovered_equity_usd)
+            .round_dp(2)
+    } else {
+        // Conservative real-money Mainnet starting envelope: <= 25% of equity (min $10, max $250).
+        (discovered_equity_usd * Decimal::new(25, 2))
+            .max(min_equity)
+            .min(Decimal::from(250u32))
+            .min(discovered_equity_usd)
+            .round_dp(2)
+    };
+    let max_leverage = if network.is_testnet() {
+        Decimal::from(3u32)
+    } else {
+        Decimal::from(2u32)
+    };
+    let max_order = (allocated * Decimal::new(35, 2))
+        .max(min_equity)
+        .min(allocated)
+        .round_dp(2);
+    let max_position = (max_order * Decimal::from(2u32))
+        .min(allocated * max_leverage)
+        .max(max_order)
+        .round_dp(2);
+    let max_aggregate = (allocated * max_leverage)
+        .min((max_position * Decimal::from(2u32)).max(max_position))
+        .round_dp(2);
+    let max_daily_loss = (allocated * Decimal::new(5, 2))
+        .max(Decimal::from(1u32))
+        .min(allocated)
+        .round_dp(2);
+    let max_session_loss = (max_daily_loss * Decimal::new(50, 2))
+        .max(Decimal::new(50, 2))
+        .min(max_daily_loss)
+        .round_dp(2);
+    let mut permitted_order_types = std::collections::BTreeSet::new();
+    permitted_order_types.insert(crate::live_gate::PilotOrderType::LimitIoc);
+    permitted_order_types.insert(crate::live_gate::PilotOrderType::LimitPostOnly);
+    permitted_order_types.insert(crate::live_gate::PilotOrderType::NativeReduceOnlyStop);
+    let limits = crate::live_gate::MonitoredPilotLimits {
+        wallet_address: wallet,
+        allowed_instruments: instruments,
+        qualified_strategy_id: if strategy_id.trim().is_empty() {
+            "adaptive_ema_anchor".into()
+        } else {
+            strategy_id.trim().to_string()
+        },
+        strategy_registry_version: crate::fang_engine::REGISTRY_VERSION.into(),
+        max_allocated_capital_usd: allocated,
+        max_order_notional_usd: max_order,
+        max_position_notional_usd: Some(max_position),
+        max_aggregate_exposure_usd: max_aggregate,
+        max_concurrent_positions: if allocated >= Decimal::from(50u32) {
+            2
+        } else {
+            1
+        },
+        max_leverage,
+        max_daily_loss_usd: max_daily_loss,
+        max_session_loss_usd: max_session_loss,
+        max_drawdown_ratio: Decimal::new(10, 2),
+        permitted_order_types,
+        pilot_session_duration_secs: 14_400,
+        operator_supervision_lease_secs: 900,
+    };
+    limits.validate()?;
+    Ok(limits)
 }
 
 /// Parameterized verification helper supporting offline loopback integration tests.

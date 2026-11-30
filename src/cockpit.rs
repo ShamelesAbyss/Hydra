@@ -261,6 +261,8 @@ pub struct Cockpit {
     research_changed_at: [Option<Instant>; 7],
     offering_pulse_at: Option<Instant>,
     synapse: SynapseCockpitState,
+    selected_network: crate::treasury::TradingNetwork,
+    base_data_dir: PathBuf,
     engine_ipc_root: PathBuf,
     engine_ipc_id: String,
     engine_ipc_state: Option<crate::engine_ipc::EngineControlResponse>,
@@ -268,6 +270,22 @@ pub struct Cockpit {
     engine_ipc_nonce: u64,
     engine_pilot_session_input: String,
     last_engine_ipc_poll: Option<Instant>,
+    task_registry: crate::autonomy::TaskRegistry,
+    resource_monitor: crate::autonomy::ResourceMonitor,
+    last_resource_snap: Option<crate::autonomy::ResourceSnapshot>,
+    auto_research_rx: Option<Receiver<Result<crate::autonomy::AutonomousResearchOutcome, String>>>,
+    last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
+    auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
+    auto_testnet_proof_note: Option<String>,
+    pending_auto_activate: Option<(
+        crate::treasury::TradingNetwork,
+        crate::live_gate::MonitoredPilotLimits,
+        String,
+        String,
+        String,
+    )>,
+    boundaries_proposed_for_wallet: Option<String>,
+    owner_pause_reason: String,
     pilot_max_capital_usd: String,
     pilot_max_order_usd: String,
     pilot_max_pos_usd: String,
@@ -387,11 +405,14 @@ impl Cockpit {
                 }
             })
             .expect("create read-only telemetry worker");
-        let engine_ipc_root = path
+        let base_data_dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("data"));
+        let selected_network = crate::treasury::TradingNetwork::Testnet;
+        let engine_ipc_root = base_data_dir.join(selected_network.slug()).join("engine");
+        let engine_ipc_id = format!("leviathan-{}", selected_network.slug());
         let mut research = crate::research_ui::ResearchWorkspace::default();
         research.set_db_path(path.clone());
         let mut app = Self {
@@ -437,13 +458,25 @@ impl Cockpit {
             research_changed_at: [None; 7],
             offering_pulse_at: None,
             synapse: SynapseCockpitState::default(),
+            selected_network,
+            base_data_dir,
             engine_ipc_root,
-            engine_ipc_id: "main-engine".into(),
+            engine_ipc_id,
             engine_ipc_state: None,
             engine_ipc_notice: None,
             engine_ipc_nonce: 1,
             engine_pilot_session_input: String::new(),
             last_engine_ipc_poll: None,
+            task_registry: crate::autonomy::TaskRegistry::new(),
+            resource_monitor: crate::autonomy::ResourceMonitor::new(60),
+            last_resource_snap: None,
+            auto_research_rx: None,
+            last_research_outcome: None,
+            auto_testnet_proof_rx: None,
+            auto_testnet_proof_note: None,
+            pending_auto_activate: None,
+            boundaries_proposed_for_wallet: None,
+            owner_pause_reason: "Paused by owner".into(),
             pilot_max_capital_usd: "100".into(),
             pilot_max_order_usd: "25".into(),
             pilot_max_pos_usd: "25".into(),
@@ -1155,6 +1188,325 @@ impl Cockpit {
         signals(ui, data, "");
     }
 
+    fn switch_network(&mut self, net: crate::treasury::TradingNetwork) {
+        if self.selected_network == net && self.treasury.active_network() == net {
+            return;
+        }
+        self.selected_network = net;
+        self.treasury.set_network(net);
+        self.engine_ipc_root = self.base_data_dir.join(net.slug()).join("engine");
+        self.engine_ipc_id = format!("leviathan-{}", net.slug());
+        let net_db = self
+            .engine_ipc_root
+            .join(format!("hydra_{}.db", net.slug()));
+        self.active_path = net_db.clone();
+        self.database_input = net_db.display().to_string();
+        self.engine_ipc_state = None;
+        self.engine_pilot_session_input.clear();
+        self.pending_auto_activate = None;
+        self.boundaries_proposed_for_wallet = None;
+        self.last_research_outcome = None;
+        self.auto_testnet_proof_note = None;
+        self.engine_ipc_notice = Some(format!(
+            "Switched network to {} (isolated vault, endpoint, IPC root & database).",
+            net.label()
+        ));
+        self.refresh();
+    }
+
+    fn apply_proposed_limits(&mut self, lim: &crate::live_gate::MonitoredPilotLimits) {
+        self.pilot_max_capital_usd = lim.max_allocated_capital_usd.normalize().to_string();
+        self.pilot_max_order_usd = lim.max_order_notional_usd.normalize().to_string();
+        self.pilot_max_pos_usd = lim
+            .max_position_notional_usd
+            .unwrap_or(lim.max_order_notional_usd)
+            .normalize()
+            .to_string();
+        self.pilot_max_agg_usd = lim.max_aggregate_exposure_usd.normalize().to_string();
+        self.pilot_max_positions = lim.max_concurrent_positions;
+        self.pilot_max_leverage = lim.max_leverage.normalize().to_string();
+        self.pilot_max_daily_loss_usd = lim.max_daily_loss_usd.normalize().to_string();
+        self.pilot_max_session_loss_usd = lim.max_session_loss_usd.normalize().to_string();
+        self.pilot_max_drawdown_ratio = lim.max_drawdown_ratio.normalize().to_string();
+        self.pilot_duration_mins = (lim.pilot_session_duration_secs / 60).clamp(5, 240);
+        self.pilot_lease_mins = (lim.operator_supervision_lease_secs / 60).clamp(2, 60);
+        self.pilot_symbols_csv = lim
+            .allowed_instruments
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(",");
+        self.pilot_strategy_id_input = lim.qualified_strategy_id.clone();
+    }
+
+    fn maybe_auto_propose_limits(&mut self, force: bool) {
+        let Some(prof) = self.treasury.profile().cloned() else {
+            return;
+        };
+        let tag = format!(
+            "{}:{}",
+            self.selected_network.slug(),
+            prof.dedicated_wallet_address
+        );
+        if !force && self.boundaries_proposed_for_wallet.as_deref() == Some(tag.as_str()) {
+            return;
+        }
+        let Some(equity) = self.treasury.discovered_equity_usd() else {
+            return;
+        };
+        let inst: std::collections::BTreeSet<String> =
+            if self.treasury.discovered_instruments().is_empty() {
+                ["BTC", "ETH", "SOL"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                self.treasury
+                    .discovered_instruments()
+                    .into_iter()
+                    .take(4)
+                    .collect()
+            };
+        match crate::treasury::propose_financial_boundaries(
+            self.selected_network,
+            &prof.dedicated_wallet_address,
+            equity,
+            inst,
+            &self.pilot_strategy_id_input,
+        ) {
+            Ok(lim) => {
+                self.apply_proposed_limits(&lim);
+                self.boundaries_proposed_for_wallet = Some(tag);
+                self.engine_ipc_notice = Some(format!(
+                    "Auto-proposed conservative {} boundaries from discovered ${:.2} USD equity.",
+                    self.selected_network.label(),
+                    equity
+                ));
+            }
+            Err(e) => {
+                self.boundaries_proposed_for_wallet = Some(tag);
+                self.engine_ipc_notice = Some(format!("Boundary proposal note: {e}"));
+            }
+        }
+    }
+
+    fn start_autonomous_research(&mut self, ctx: &egui::Context) {
+        if self.auto_research_rx.is_some() {
+            return;
+        }
+        let net = self.selected_network;
+        let out_dir = self.base_data_dir.join(net.slug()).join("research");
+        let syms: Vec<String> = self
+            .pilot_symbols_csv
+            .split(',')
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let handle = self.task_registry.register(
+            "auto-research",
+            crate::autonomy::TaskKind::AutonomousResearch,
+            format!("{} multi-family research", net.label()),
+        );
+        let cancel = handle.cancel_flag.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.auto_research_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("hydra-auto-research".into())
+            .spawn(move || {
+                let trust = crate::trusted_evidence::TrustStore::open_default().ok();
+                let res = crate::autonomy::run_autonomous_research_cycle(
+                    net,
+                    &syms,
+                    &out_dir,
+                    trust.as_ref(),
+                    &cancel,
+                    Some(&handle),
+                );
+                let out = match res {
+                    Ok(o) => Ok(o),
+                    Err(e) => {
+                        let msg = crate::telemetry::redact_diagnostic(&format!("{e:#}"));
+                        handle.finish(false, msg.clone());
+                        Err(msg)
+                    }
+                };
+                let _ = tx.send(out);
+                ctx.request_repaint();
+            })
+            .ok();
+    }
+
+    fn start_auto_testnet_proof(&mut self, ctx: &egui::Context) {
+        if self.auto_testnet_proof_rx.is_some() {
+            return;
+        }
+        let work_root = self.base_data_dir.join("testnet").join("qualify_probe");
+        let notional = self
+            .pilot_max_order_usd
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(12.0)
+            .clamp(11.0, 50.0);
+        let handle = self.task_registry.register(
+            "auto-testnet-proof",
+            crate::autonomy::TaskKind::TestnetQualification,
+            "Isolated Testnet functional verification",
+        );
+        let cancel = handle.cancel_flag.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.auto_testnet_proof_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("hydra-auto-testnet-proof".into())
+            .spawn(move || {
+                let res = (|| -> anyhow::Result<String> {
+                    let tstore = crate::treasury::TreasuryStore::default_testnet_store()?;
+                    let trust = crate::trusted_evidence::TrustStore::open_default()?;
+                    let rep = crate::autonomy::run_auto_testnet_qualification(
+                        &tstore,
+                        &trust,
+                        &work_root,
+                        notional,
+                        &cancel,
+                        Some(&handle),
+                    )?;
+                    Ok(format!(
+                        "Testnet proof passed={} ({}, equity=${:.2}, stop={}, residual_zero={})",
+                        rep.scenario_passed,
+                        rep.symbol,
+                        rep.equity_usd,
+                        rep.stop_readback_verified,
+                        rep.zero_residual_exposure
+                    ))
+                })()
+                .map_err(|e| {
+                    let msg = crate::telemetry::redact_diagnostic(&format!("{e:#}"));
+                    handle.finish(false, msg.clone());
+                    msg
+                });
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            })
+            .ok();
+    }
+
+    fn send_activation_command(
+        &mut self,
+        net: crate::treasury::TradingNetwork,
+        limits: crate::live_gate::MonitoredPilotLimits,
+        consent: String,
+        cfg_sha: String,
+        risk_sha: String,
+    ) {
+        let cmd = if net.is_testnet() {
+            crate::engine_ipc::EngineControlCommand::ActivateAutonomousTestnet {
+                limits,
+                owner_consent_statement: consent,
+                expected_strategy_config_sha3: cfg_sha,
+                expected_risk_policy_sha3: risk_sha,
+            }
+        } else {
+            crate::engine_ipc::EngineControlCommand::ActivateRestrictedPilot {
+                limits,
+                owner_consent_statement: consent,
+                expected_strategy_config_sha3: cfg_sha,
+                expected_risk_policy_sha3: risk_sha,
+            }
+        };
+        self.send_engine_ipc_command(cmd);
+    }
+
+    fn poll_autonomy_jobs(&mut self, frame_start: Instant, ui: &mut egui::Ui) {
+        if self.selected_network != self.treasury.active_network() {
+            self.switch_network(self.treasury.active_network());
+        }
+        if let Some(rx) = self.auto_research_rx.as_ref() {
+            if let Ok(res) = rx.try_recv() {
+                self.auto_research_rx = None;
+                match res {
+                    Ok(out) => {
+                        if let Ok(cfg) = crate::fang_engine::UnifiedStrategyConfig::load_artifact(
+                            &out.strategy_artifact_path,
+                        ) {
+                            self.treasury.set_selected_strategy_artifact(
+                                &out.strategy_artifact_path,
+                                cfg,
+                                out.recommended_config_sha3.clone(),
+                            );
+                        }
+                        self.engine_ipc_notice = Some(out.explanation.clone());
+                        self.last_research_outcome = Some(out);
+                    }
+                    Err(e) => {
+                        self.engine_ipc_notice = Some(format!("Autonomous research stopped: {e}"));
+                    }
+                }
+            }
+        }
+        if let Some(rx) = self.auto_testnet_proof_rx.as_ref() {
+            if let Ok(res) = rx.try_recv() {
+                self.auto_testnet_proof_rx = None;
+                match res {
+                    Ok(msg) => {
+                        self.auto_testnet_proof_note = Some(msg.clone());
+                        self.engine_ipc_notice = Some(msg);
+                    }
+                    Err(e) => {
+                        self.auto_testnet_proof_note = Some(format!("Testnet proof failed: {e}"));
+                        self.engine_ipc_notice = Some(format!("Testnet proof failed: {e}"));
+                    }
+                }
+            }
+        }
+        let ui_ms = self
+            .frame_stats
+            .summary()
+            .map_or(16.0, |s| s.cadence_p50_ms as f64);
+        let eng_tick_ms = self
+            .engine_ipc_state
+            .as_ref()
+            .map_or(0, |s| s.tick_latency_ms);
+        self.last_resource_snap = Some(self.resource_monitor.sample(
+            &self.engine_ipc_root,
+            &self.active_path,
+            ui_ms,
+            eng_tick_ms,
+        ));
+        if let Some(ref st) = self.engine_ipc_state {
+            self.task_registry.upsert_external(
+                "engine-worker",
+                crate::autonomy::TaskKind::EngineWorker,
+                if st.controlled_close_requested || st.mode == "CLOSING" {
+                    crate::autonomy::TaskStatus::Cancelling
+                } else {
+                    crate::autonomy::TaskStatus::Running
+                },
+                100,
+                format!(
+                    "{} mode={} ticks={}",
+                    st.network.to_uppercase(),
+                    st.mode,
+                    st.engine_ticks
+                ),
+            );
+            if let Some(spid) = st.supervisor_pid {
+                self.task_registry.upsert_external(
+                    "engine-supervisor",
+                    crate::autonomy::TaskKind::EngineSupervisor,
+                    if st.supervisor_alive {
+                        crate::autonomy::TaskStatus::Running
+                    } else {
+                        crate::autonomy::TaskStatus::Failed
+                    },
+                    100,
+                    format!("PID {spid} alive={}", st.supervisor_alive),
+                );
+            }
+        }
+        let _ = (frame_start, ui);
+    }
+
     fn poll_engine_ipc(&mut self, now: Instant, force: bool) {
         if !force
             && self
@@ -1177,7 +1529,37 @@ impl Cockpit {
             crate::engine_ipc::EngineControlCommand::GetState,
         ) {
             Ok(resp) => {
+                let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
+                let risk_sha = resp.deployed_risk_policy_sha3.clone();
+                let strat_sha = resp.deployed_strategy_config_sha3.clone();
                 self.engine_ipc_state = Some(resp);
+                if sup_ready {
+                    if let Some((net, limits, consent, expected_cfg_sha, _)) =
+                        self.pending_auto_activate.take()
+                    {
+                        if net == self.selected_network {
+                            let use_cfg_sha = if strat_sha.len() == 64 {
+                                strat_sha
+                            } else {
+                                expected_cfg_sha
+                            };
+                            let use_risk_sha = if !risk_sha.is_empty() {
+                                risk_sha
+                            } else {
+                                crate::aegis_sovereign::SovereignRiskPolicy::default()
+                                    .policy_sha3()
+                                    .unwrap_or_default()
+                            };
+                            self.send_activation_command(
+                                net,
+                                limits,
+                                consent,
+                                use_cfg_sha,
+                                use_risk_sha,
+                            );
+                        }
+                    }
+                }
             }
             Err(_) => {
                 self.engine_ipc_state = None;
@@ -1233,6 +1615,9 @@ impl Cockpit {
             .and_then(|s| s.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("hydra"));
         let db_path = self.active_path.clone();
+        if let Some(parent) = db_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let mut cmd = std::process::Command::new(&exe);
         if is_cli {
             cmd.arg("--no-banner")
@@ -1248,7 +1633,9 @@ impl Cockpit {
                 .arg("--watchdog-max-launches")
                 .arg("4");
         }
-        cmd.arg("--root")
+        cmd.arg("--network")
+            .arg(self.selected_network.slug())
+            .arg("--root")
             .arg(&self.engine_ipc_root)
             .arg("--db")
             .arg(&db_path)
@@ -1276,8 +1663,20 @@ impl Cockpit {
         }
         match cmd.spawn() {
             Ok(child) => {
+                self.task_registry.upsert_external(
+                    "engine-supervisor",
+                    crate::autonomy::TaskKind::EngineSupervisor,
+                    crate::autonomy::TaskStatus::Running,
+                    100,
+                    format!(
+                        "{} supervisor PID {} (pilot_capable={pilot_capable})",
+                        self.selected_network.label(),
+                        child.id()
+                    ),
+                );
                 self.engine_ipc_notice = Some(format!(
-                    "Started supervised headless engine worker (watchdog pid={}, mode=OBSERVATION, pilot_capable={})",
+                    "Started supervised {} engine worker (watchdog pid={}, mode=OBSERVATION, pilot_capable={})",
+                    self.selected_network.label(),
                     child.id(),
                     pilot_capable
                 ));
@@ -1340,19 +1739,40 @@ impl Cockpit {
     }
 
     fn engine_ipc_panel(&mut self, ui: &mut egui::Ui) {
+        self.maybe_auto_propose_limits(false);
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
-                section_title(ui, "HEADLESS ENGINE AUTHENTICATED IPC", CYAN);
+                section_title(ui, "SOVEREIGN AUTONOMOUS CONTROL CENTER", CYAN);
+                for net in [
+                    crate::treasury::TradingNetwork::Testnet,
+                    crate::treasury::TradingNetwork::Mainnet,
+                ] {
+                    let selected = self.selected_network == net;
+                    let col = if net.is_testnet() {
+                        CYAN
+                    } else {
+                        Color32::from_rgb(245, 194, 92)
+                    };
+                    if ui
+                        .selectable_label(
+                            selected,
+                            RichText::new(net.label()).monospace().strong().color(col),
+                        )
+                        .clicked()
+                    {
+                        self.switch_network(net);
+                    }
+                }
                 if let Some(ref st) = self.engine_ipc_state {
                     pill(
                         ui,
                         &format!(
-                            "PID {} · {} · TICKS {} · POS {} · PILOT {} · STOPS {}",
+                            "PID {} · {} · {} · TICKS {} · POS {} · STOPS {}",
                             st.pid,
+                            st.network.to_uppercase(),
                             st.mode,
                             st.engine_ticks,
                             st.open_positions,
-                            if st.pilot_active { "ACTIVE" } else { "OFF" },
                             if st.protective_stops_verified {
                                 "OK"
                             } else {
@@ -1361,6 +1781,8 @@ impl Cockpit {
                         ),
                         if st.emergency_suspended {
                             Color32::from_rgb(247, 95, 105)
+                        } else if st.entries_paused {
+                            AMBER
                         } else if st.ok {
                             EMERALD
                         } else {
@@ -1368,9 +1790,19 @@ impl Cockpit {
                         },
                     );
                 } else {
-                    pill(ui, "ENGINE IPC OFFLINE", AMBER);
+                    pill(ui, "ENGINE OFFLINE (SAFE DORMANT)", AMBER);
+                }
+                if let Some(ref res) = self.last_resource_snap {
+                    if res.throttle.active {
+                        pill(
+                            ui,
+                            &format!("AUTO-THROTTLED ({} FPS)", res.throttle.recommended_frame_cap),
+                            AMBER,
+                        );
+                    }
                 }
             });
+
             if let Some(ref st) = self.engine_ipc_state {
                 if let Some(ref sid) = st.active_pilot_session_id {
                     if self.engine_pilot_session_input.trim().is_empty() {
@@ -1386,9 +1818,11 @@ impl Cockpit {
                 };
                 ui.label(
                     RichText::new(format!(
-                        "Account: {} · {} · Equity: {} · DD: {}% · Daily/Session PnL: ${} / ${} · Settled fills/fees/funding: {} / ${} / ${} · Recovery: {}",
+                        "Account: {} · {} · Strategy: {} ({}) · Equity: {} · DD: {}% · PnL (D/S): ${} / ${} · Fills/Fees/Funding: {} / ${} / ${} · Tick {}ms · Recovery: {}",
                         if st.account_masked.is_empty() { "unbound" } else { &st.account_masked },
                         sup_str,
+                        if st.active_strategy_id.is_empty() { "idle" } else { &st.active_strategy_id },
+                        if st.active_regime.is_empty() { "n/a" } else { &st.active_regime },
                         st.equity_usd.as_deref().unwrap_or("n/a"),
                         st.drawdown_pct.as_deref().unwrap_or("n/a"),
                         st.daily_pnl_usd,
@@ -1396,6 +1830,7 @@ impl Cockpit {
                         st.settled_fills_count,
                         st.settled_fees_usd,
                         st.settled_funding_usd,
+                        st.tick_latency_ms,
                         st.recovery_status,
                     ))
                     .monospace()
@@ -1405,7 +1840,8 @@ impl Cockpit {
                 if st.pilot_active {
                     ui.label(
                         RichText::new(format!(
-                            "ACTIVE PILOT {} · limits [{}] · session_rem={}s · lease_rem={}s",
+                            "ACTIVE {} SESSION {} · limits [{}] · session_rem={}s · lease_rem={}s",
+                            st.network.to_uppercase(),
                             st.active_pilot_session_id.as_deref().unwrap_or("n/a"),
                             st.pilot_limits_summary,
                             st.pilot_session_remaining_secs.unwrap_or(0),
@@ -1418,40 +1854,240 @@ impl Cockpit {
                 }
                 if !st.entry_block_reason.is_empty() {
                     ui.label(
-                        RichText::new(format!(
-                            "Entry gate blocked: {} (eligibility != active pilot session)",
-                            st.entry_block_reason
-                        ))
-                        .small()
-                        .color(AMBER),
+                        RichText::new(format!("Entry gate: {}", st.entry_block_reason))
+                            .small()
+                            .color(AMBER),
                     );
                 }
             }
-            ui.horizontal_wrapped(|ui| {
-                if self.engine_ipc_state.is_none() {
-                    if ui
-                        .button("Start Supervised Headless Engine (OBSERVATION)")
-                        .on_hover_text(
-                            "Starts independent headless `--engine-worker` under WatchdogSupervisor (never opens a second window, never auto-resumes live entries)",
-                        )
-                        .clicked()
-                    {
-                        self.spawn_supervised_engine_worker(false);
+
+            // Onboarding + discovery quick strip
+            if !self.treasury.is_wallet_configured() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(
+                        AMBER,
+                        format!(
+                            "No {} wallet configured yet.",
+                            self.selected_network.label()
+                        ),
+                    );
+                    if ui.button("Configure Dedicated Wallet ->").clicked() {
+                        self.open_workspace(Workspace::Treasury);
                     }
-                    let can_pilot_worker =
-                        self.treasury.is_wallet_configured() && !self.treasury.is_suspended();
+                });
+            } else if !self.treasury.is_venue_verified() {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
-                            can_pilot_worker,
-                            egui::Button::new("Start Supervised Pilot-Capable Engine (Boots OBSERVATION)"),
-                        )
-                        .on_hover_text(
-                            "Starts supervised production-scoped worker in safe OBSERVATION mode; still requires TrustStore eligibility + explicit owner grant to enter RESTRICTED_PILOT.",
+                            !self.treasury.verifying(),
+                            egui::Button::new(format!(
+                                "Discover {} Collateral & Instruments",
+                                self.selected_network.label()
+                            )),
                         )
                         .clicked()
                     {
-                        self.spawn_supervised_engine_worker(true);
+                        self.treasury.trigger_active_wallet_discovery(ui.ctx());
                     }
+                    if self.treasury.verifying() {
+                        ui.spinner();
+                        ui.label("Discovering collateral & perpetual constraints...");
+                    }
+                });
+            }
+
+            let cfg_sha = self.treasury.selected_strategy_config_sha3();
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let binding = crate::trusted_evidence::DeploymentBinding::current(&cfg_sha);
+            let trusted = crate::trusted_evidence::TrustStore::open_default()
+                .map(|s| s.readiness(&binding, now_ms))
+                .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
+                    build_identity: binding.build_identity.clone(),
+                    strategy_config_sha3: cfg_sha.clone(),
+                    statuses: Vec::new(),
+                    all_satisfied: false,
+                });
+            let treasury_ok = self.treasury.is_wallet_configured()
+                && self
+                    .treasury
+                    .profile()
+                    .is_some_and(|p| p.wallet_authorized && p.risk_acknowledged)
+                && !self.treasury.is_suspended();
+            let built_limits = self.build_owner_pilot_limits();
+
+            // Unified Operational Controls Bar
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let start_label = if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {
+                    format!("Leviathan Active ({})", self.selected_network.label())
+                } else {
+                    format!("Start Leviathan ({})", self.selected_network.label())
+                };
+                let (can_start_click, start_block_hint) = match &built_limits {
+                    Ok(lim) => {
+                        let req_consent = if self.selected_network.is_testnet() {
+                            crate::live_gate::autonomous_testnet_consent_text(lim)
+                        } else {
+                            crate::live_gate::restricted_pilot_consent_text(lim)
+                        };
+                        let consent_ok = self.pilot_consent_input.trim() == req_consent;
+                        let net_gate_ok = self.selected_network.is_testnet() || trusted.all_satisfied;
+                        let already_active = self
+                            .engine_ipc_state
+                            .as_ref()
+                            .is_some_and(|s| s.pilot_active);
+                        let hint = if !treasury_ok {
+                            format!("Authorize {} wallet in Treasury first", self.selected_network.label())
+                        } else if !net_gate_ok {
+                            "Mainnet requires passing TrustStore OOS & Testnet qualification first".into()
+                        } else if !consent_ok {
+                            "Review boundaries below and copy/paste verbatim owner consent".into()
+                        } else {
+                            "Launch WatchdogSupervisor + EngineWorker & authorize autonomous operation".into()
+                        };
+                        (!already_active && treasury_ok && net_gate_ok && consent_ok, hint)
+                    }
+                    Err(e) => (false, format!("Invalid limits: {e}")),
+                };
+                if ui
+                    .add_enabled(
+                        can_start_click,
+                        egui::Button::new(RichText::new(start_label).strong().color(EMERALD)),
+                    )
+                    .on_disabled_hover_text(&start_block_hint)
+                    .on_hover_text(&start_block_hint)
+                    .clicked()
+                {
+                    if let Ok(lim) = built_limits.clone() {
+                        let consent = self.pilot_consent_input.trim().to_string();
+                        self.pilot_consent_input.clear();
+                        let sup_ready = self
+                            .engine_ipc_state
+                            .as_ref()
+                            .is_some_and(|s| s.supervisor_pid.is_some() && s.supervisor_alive);
+                        if sup_ready {
+                            let risk_sha = self
+                                .engine_ipc_state
+                                .as_ref()
+                                .map(|s| s.deployed_risk_policy_sha3.clone())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| {
+                                    crate::aegis_sovereign::SovereignRiskPolicy::default()
+                                        .policy_sha3()
+                                        .unwrap_or_default()
+                                });
+                            self.send_activation_command(
+                                self.selected_network,
+                                lim,
+                                consent,
+                                cfg_sha.clone(),
+                                risk_sha,
+                            );
+                        } else {
+                            self.pending_auto_activate = Some((
+                                self.selected_network,
+                                lim,
+                                consent,
+                                cfg_sha.clone(),
+                                self.pilot_strategy_id_input.clone(),
+                            ));
+                            self.spawn_supervised_engine_worker(true);
+                        }
+                    }
+                }
+
+                let is_paused = self.engine_ipc_state.as_ref().is_some_and(|s| s.entries_paused);
+                if ui
+                    .add_enabled(
+                        self.engine_ipc_state.is_some() && !is_paused,
+                        egui::Button::new("Pause New Entries"),
+                    )
+                    .clicked()
+                {
+                    self.send_engine_ipc_command(
+                        crate::engine_ipc::EngineControlCommand::PauseNewEntries {
+                            reason: self.owner_pause_reason.clone(),
+                        },
+                    );
+                }
+                if ui
+                    .add_enabled(
+                        self.engine_ipc_state.is_some() && is_paused,
+                        egui::Button::new("Resume Authorized Operation"),
+                    )
+                    .clicked()
+                {
+                    self.send_engine_ipc_command(
+                        crate::engine_ipc::EngineControlCommand::ResumeEntries {
+                            reason: "Resumed by owner".into(),
+                        },
+                    );
+                }
+                if ui
+                    .button(RichText::new("Emergency Suspend").color(Color32::from_rgb(247, 95, 105)))
+                    .clicked()
+                {
+                    self.pending_auto_activate = None;
+                    self.treasury
+                        .trigger_emergency_suspension("Cockpit Emergency Suspend");
+                    self.send_engine_ipc_command(
+                        crate::engine_ipc::EngineControlCommand::EmergencySuspend {
+                            reason: "Operator Cockpit emergency suspend".into(),
+                        },
+                    );
+                }
+                if ui
+                    .button("Stop Nonessential Background Tasks")
+                    .on_hover_text(
+                        "Stops autonomous research & discovery threads immediately without interrupting engine execution or protective stops",
+                    )
+                    .clicked()
+                {
+                    let n = self.task_registry.stop_nonessential_tasks();
+                    self.engine_ipc_notice = Some(format!(
+                        "Stopped {n} non-essential background task(s); essential engine & protective stops remain untouched."
+                    ));
+                }
+                if ui
+                    .add_enabled(
+                        self.engine_ipc_state.is_some(),
+                        egui::Button::new("Graceful Shutdown"),
+                    )
+                    .clicked()
+                {
+                    self.pending_auto_activate = None;
+                    self.send_engine_ipc_command(
+                        crate::engine_ipc::EngineControlCommand::GracefulShutdown,
+                    );
+                }
+            });
+
+            // Autonomous Research, Auto Testnet Proof & Fallback Observation Launcher
+            ui.horizontal_wrapped(|ui| {
+                let res_busy = self.auto_research_rx.is_some();
+                if ui
+                    .add_enabled(
+                        !res_busy,
+                        egui::Button::new("Run Autonomous Research & Qualification"),
+                    )
+                    .clicked()
+                {
+                    self.start_autonomous_research(ui.ctx());
+                }
+                if self.selected_network.is_testnet() {
+                    let tn_busy = self.auto_testnet_proof_rx.is_some();
+                    if ui
+                        .add_enabled(
+                            !tn_busy && treasury_ok,
+                            egui::Button::new("Run Automated Testnet Proof"),
+                        )
+                        .clicked()
+                    {
+                        self.start_auto_testnet_proof(ui.ctx());
+                    }
+                }
+                if self.engine_ipc_state.is_none() && ui.button("Start Safe OBSERVATION Worker").clicked() {
+                    self.spawn_supervised_engine_worker(false);
                 }
                 if ui.button("Refresh Engine State").clicked() {
                     self.send_engine_ipc_command(crate::engine_ipc::EngineControlCommand::GetState);
@@ -1461,62 +2097,58 @@ impl Cockpit {
                         crate::engine_ipc::EngineControlCommand::MaintenanceReadiness,
                     );
                 }
-                if ui.button("Emergency Suspend Engine").clicked() {
-                    self.treasury
-                        .trigger_emergency_suspension("Cockpit Engine IPC suspend");
-                    self.send_engine_ipc_command(
-                        crate::engine_ipc::EngineControlCommand::EmergencySuspend {
-                            reason: "Operator Cockpit IPC suspend".into(),
-                        },
-                    );
-                }
                 if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active)
-                    && ui.button("Revoke Pilot Grant").clicked()
+                    && ui.button("Revoke Active Grant").clicked()
                 {
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::RevokePilot {
-                            reason: "Owner revoked pilot via Cockpit".into(),
+                            reason: "Owner revoked grant via Cockpit".into(),
                         },
                     );
                 }
-                if self.engine_ipc_state.is_some()
-                    && ui.button("Graceful Shutdown Engine").clicked()
-                {
-                    self.send_engine_ipc_command(
-                        crate::engine_ipc::EngineControlCommand::GracefulShutdown,
-                    );
-                }
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Pilot Session ID:").small().color(MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.engine_pilot_session_input)
-                        .hint_text("Explicit active pilot session UUID")
-                        .desired_width(220.0),
+
+            if let Some(ref res) = self.last_research_outcome {
+                ui.label(
+                    RichText::new(format!(
+                        "Research [{}]: {} · Holdout {:+.2}% · WF OOS {:+.2}% · PF {:.2} · DD {:.2}% ({})",
+                        res.recommended_strategy_id,
+                        res.verdict_label,
+                        res.holdout_return_pct,
+                        res.wf_mean_oos_pct,
+                        res.profit_factor,
+                        res.max_drawdown_pct,
+                        res.explanation
+                    ))
+                    .monospace()
+                    .small()
+                    .color(if res.qualified_for_mainnet { EMERALD } else { AMBER }),
                 );
-                if ui.button("Renew Supervision Lease").clicked() {
-                    let sid = self.engine_pilot_session_input.trim().to_string();
-                    self.send_engine_ipc_command(
-                        crate::engine_ipc::EngineControlCommand::RenewPilotSupervision {
-                            session_id: sid,
-                        },
+            }
+            if let Some(ref tn_note) = self.auto_testnet_proof_note {
+                ui.label(RichText::new(tn_note).small().color(CYAN));
+            }
+
+            if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Session ID:").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.engine_pilot_session_input)
+                            .hint_text("Active session UUID")
+                            .desired_width(220.0),
                     );
-                }
-            });
-            if self.engine_ipc_state.is_some() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Controlled Close Confirmation ({}):",
-                            crate::engine_ipc::CONTROLLED_CLOSE_CONFIRMATION
-                        ))
-                        .small()
-                        .color(MUTED),
-                    );
+                    if ui.button("Renew Supervision Lease").clicked() {
+                        let sid = self.engine_pilot_session_input.trim().to_string();
+                        self.send_engine_ipc_command(
+                            crate::engine_ipc::EngineControlCommand::RenewPilotSupervision {
+                                session_id: sid,
+                            },
+                        );
+                    }
                     ui.add(
                         egui::TextEdit::singleline(&mut self.pilot_close_confirm_input)
                             .hint_text(crate::engine_ipc::CONTROLLED_CLOSE_CONFIRMATION)
-                            .desired_width(240.0),
+                            .desired_width(220.0),
                     );
                     let close_match = self.pilot_close_confirm_input.trim()
                         == crate::engine_ipc::CONTROLLED_CLOSE_CONFIRMATION;
@@ -1537,43 +2169,53 @@ impl Cockpit {
                     }
                 });
             }
+
             ui.collapsing(
-                RichText::new("Restricted Monitored Mainnet Pilot Activation (Real Money — Explicitly Gated)")
-                    .small()
-                    .strong()
-                    .color(AMETHYST),
+                RichText::new(format!(
+                    "{} Financial Boundaries, Qualification Blockers & Explicit Owner Consent",
+                    self.selected_network.label()
+                ))
+                .small()
+                .strong()
+                .color(AMETHYST),
                 |ui| {
-                    let cfg_sha = self.treasury.selected_strategy_config_sha3();
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let binding = crate::trusted_evidence::DeploymentBinding::current(&cfg_sha);
-                    let trusted = crate::trusted_evidence::TrustStore::open_default()
-                        .map(|s| s.readiness(&binding, now_ms))
-                        .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
-                            build_identity: binding.build_identity.clone(),
-                            strategy_config_sha3: cfg_sha.clone(),
-                            statuses: Vec::new(),
-                            all_satisfied: false,
-                        });
-                    ui.label(
-                        RichText::new(format!(
-                            "TrustStore Eligibility ({}): {} · Config sha3={}… · Risk Policy default",
-                            trusted.build_identity,
-                            if trusted.all_satisfied { "ALL SATISFIED" } else { "LOCKED" },
-                            &cfg_sha[..16.min(cfg_sha.len())],
-                        ))
-                        .monospace()
-                        .small()
-                        .color(if trusted.all_satisfied { EMERALD } else { AMBER }),
-                    );
-                    for st in &trusted.statuses {
-                        if !st.satisfied {
-                            ui.label(
-                                RichText::new(format!("  [BLOCKED] {:?}: {}", st.kind, st.reason))
-                                    .monospace()
-                                    .small()
-                                    .color(Color32::from_rgb(247, 95, 105)),
-                            );
+                    if self.selected_network.is_mainnet() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Mainnet TrustStore Eligibility ({}): {} · Config sha3={}…",
+                                trusted.build_identity,
+                                if trusted.all_satisfied {
+                                    "ALL SATISFIED"
+                                } else {
+                                    "LOCKED"
+                                },
+                                &cfg_sha[..16.min(cfg_sha.len())],
+                            ))
+                            .monospace()
+                            .small()
+                            .color(if trusted.all_satisfied { EMERALD } else { AMBER }),
+                        );
+                        for st in &trusted.statuses {
+                            if !st.satisfied {
+                                ui.label(
+                                    RichText::new(format!("  [BLOCKED] {:?}: {}", st.kind, st.reason))
+                                        .monospace()
+                                        .small()
+                                        .color(Color32::from_rgb(247, 95, 105)),
+                                );
+                            }
                         }
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "TESTNET SANDBOX: Autonomous execution uses valueless Testnet funds independently of Mainnet profitability certification while enforcing full AEGIS, Vault isolation & Watchdog limits.",
+                            )
+                            .small()
+                            .color(CYAN),
+                        );
+                    }
+                    if ui.button("Auto-Propose Boundaries from Discovered Collateral").clicked() {
+                        self.maybe_auto_propose_limits(true);
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Max Cap $");
@@ -1607,10 +2249,13 @@ impl Cockpit {
                         ui.label("Strategy ID");
                         ui.add(egui::TextEdit::singleline(&mut self.pilot_strategy_id_input).desired_width(160.0));
                     });
-                    match self.build_owner_pilot_limits() {
+                    match &built_limits {
                         Ok(limits) => {
-                            let required_consent =
-                                crate::live_gate::restricted_pilot_consent_text(&limits);
+                            let required_consent = if self.selected_network.is_testnet() {
+                                crate::live_gate::autonomous_testnet_consent_text(limits)
+                            } else {
+                                crate::live_gate::restricted_pilot_consent_text(limits)
+                            };
                             ui.label(
                                 RichText::new(format!("Verbatim Owner Consent Required:\n{required_consent}"))
                                     .monospace()
@@ -1622,46 +2267,9 @@ impl Cockpit {
                             }
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.pilot_consent_input)
-                                    .hint_text("Owner must type/paste exact verbatim consent above")
+                                    .hint_text("Owner must type/paste exact verbatim consent above, then click Start Leviathan")
                                     .desired_width(520.0),
                             );
-                            let sup_ok = self
-                                .engine_ipc_state
-                                .as_ref()
-                                .is_some_and(|s| s.supervisor_pid.is_some() && s.supervisor_alive);
-                            let treasury_ok = self.treasury.is_wallet_configured()
-                                && self.treasury.profile().is_some_and(|p| p.wallet_authorized && p.risk_acknowledged)
-                                && !self.treasury.is_suspended();
-                            let consent_ok = self.pilot_consent_input.trim() == required_consent;
-                            let can_activate = trusted.all_satisfied && treasury_ok && sup_ok && consent_ok;
-                            if ui
-                                .add_enabled(
-                                    can_activate,
-                                    egui::Button::new("Activate Restricted Monitored Mainnet Pilot"),
-                                )
-                                .clicked()
-                            {
-                                let risk_sha = self
-                                    .engine_ipc_state
-                                    .as_ref()
-                                    .map(|s| s.deployed_risk_policy_sha3.clone())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or_else(|| {
-                                        crate::aegis_sovereign::SovereignRiskPolicy::default()
-                                            .policy_sha3()
-                                            .unwrap_or_default()
-                                    });
-                                let consent = self.pilot_consent_input.trim().to_string();
-                                self.pilot_consent_input.clear();
-                                self.send_engine_ipc_command(
-                                    crate::engine_ipc::EngineControlCommand::ActivateRestrictedPilot {
-                                        limits,
-                                        owner_consent_statement: consent,
-                                        expected_strategy_config_sha3: cfg_sha,
-                                        expected_risk_policy_sha3: risk_sha,
-                                    },
-                                );
-                            }
                         }
                         Err(err) => {
                             ui.colored_label(Color32::from_rgb(247, 95, 105), format!("Limits invalid: {err}"));
@@ -1669,6 +2277,77 @@ impl Cockpit {
                     }
                 },
             );
+
+            ui.collapsing(
+                RichText::new("Decision & Rejection Explanations + Active Tasks & Resource Monitor")
+                    .small()
+                    .strong()
+                    .color(CYAN),
+                |ui| {
+                    if let Some(ref res) = self.last_resource_snap {
+                        let ram_str = match (res.ram_available_mb, res.ram_total_mb) {
+                            (Some(a), Some(t)) => format!("{a}/{t} MB free"),
+                            _ => "n/a".into(),
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "Host: {} cores · RAM {} · Disk {} MB free · UI frame {:.1}ms · Engine tick {}ms · Throttle: {} ({})",
+                                res.logical_cores,
+                                ram_str,
+                                res.available_disk_mb.unwrap_or(0),
+                                res.ui_frame_ms,
+                                res.engine_tick_ms,
+                                if res.throttle.active { "ACTIVE" } else { "OFF" },
+                                res.throttle.reason
+                            ))
+                            .monospace()
+                            .small()
+                            .color(if res.throttle.active { AMBER } else { MUTED }),
+                        );
+                    }
+                    let tasks = self.task_registry.snapshot();
+                    if !tasks.is_empty() {
+                        for t in tasks.iter().rev().take(6) {
+                            ui.label(
+                                RichText::new(format!(
+                                    "  [{}] {} ({:?}, {}%) — {}",
+                                    if t.essential { "ESSENTIAL" } else { "BG" },
+                                    t.kind.label(),
+                                    t.status,
+                                    t.progress_pct,
+                                    t.detail
+                                ))
+                                .monospace()
+                                .small()
+                                .color(if t.essential { EMERALD } else { CYAN }),
+                            );
+                        }
+                    }
+                    if let Some(ref st) = self.engine_ipc_state {
+                        if !st.recent_decisions.is_empty() {
+                            ui.separator();
+                            for dec in st.recent_decisions.iter().rev().take(8) {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "  {} · {} · [{}] — {}",
+                                        dec.symbol, dec.strategy, dec.outcome, dec.reason
+                                    ))
+                                    .monospace()
+                                    .small()
+                                    .color(if dec.outcome == "filled" {
+                                        EMERALD
+                                    } else if dec.outcome.contains("disabled") || dec.outcome.contains("rejected") {
+                                        AMBER
+                                    } else {
+                                        MUTED
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                },
+            );
+
             if let Some(ref note) = self.engine_ipc_notice {
                 ui.label(RichText::new(note).small().monospace().color(AMBER));
             }
@@ -2236,6 +2915,15 @@ impl Cockpit {
             });
         });
         ui.horizontal_wrapped(|ui| {
+            pill(
+                ui,
+                &format!("NET: {}", self.selected_network.label()),
+                if self.selected_network.is_testnet() {
+                    CYAN
+                } else {
+                    Color32::from_rgb(245, 194, 92)
+                },
+            );
             let mode = self.treasury.mode();
             pill(
                 ui,
@@ -3159,6 +3847,7 @@ impl eframe::App for Cockpit {
             );
         }
         self.poll_engine_ipc(frame_start, false);
+        self.poll_autonomy_jobs(frame_start, ui);
         let evo_events = self.evolution.poll(ui.ctx());
         if evo_events.genesis_pulse {
             self.research_changed_at[6] = Some(frame_start);
@@ -3631,10 +4320,18 @@ impl eframe::App for Cockpit {
                 }
             }
         }
+        let effective_fps = self
+            .last_resource_snap
+            .as_ref()
+            .filter(|s| s.throttle.active)
+            .map_or(self.frame_limit, |s| {
+                self.frame_limit.min(s.throttle.recommended_frame_cap)
+            })
+            .clamp(15, 144);
         let period = if self.reduced_motion {
             Duration::from_secs(1)
         } else {
-            Duration::from_secs_f64(1.0 / self.frame_limit.clamp(15, 144) as f64)
+            Duration::from_secs_f64(1.0 / effective_fps as f64)
         };
         ui.ctx()
             .request_repaint_after(period.saturating_sub(frame_start.elapsed()));

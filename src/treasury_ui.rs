@@ -8,8 +8,9 @@ use crate::{
     telemetry::{self, TelemetrySnapshot},
     treasury::{
         self, CapabilityStage, GateState, HyperliquidVerification, MetricProvenance,
-        OperationalMode, ProtectionBackend, ReadinessReport, TreasuryPortfolioSummary,
-        TreasuryProfile, TreasuryStore, AUTONOMOUS_CAPABILITIES, OFFERING_ACKNOWLEDGMENT,
+        OperationalMode, ProtectionBackend, ReadinessReport, TradingNetwork,
+        TreasuryPortfolioSummary, TreasuryProfile, TreasuryStore, WalletDiscoverySnapshot,
+        AUTONOMOUS_CAPABILITIES, OFFERING_ACKNOWLEDGMENT,
     },
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke, Vec2};
@@ -43,6 +44,7 @@ pub struct TreasuryEvents {
 }
 
 pub struct TreasuryWorkspace {
+    active_network: TradingNetwork,
     store: Option<TreasuryStore>,
     profile: Option<TreasuryProfile>,
     has_protected_key: bool,
@@ -57,13 +59,14 @@ pub struct TreasuryWorkspace {
     replacing_credentials: bool,
     confirm_removal: bool,
 
-    // Operational mode & background verification.
+    // Operational mode & background verification + discovery.
     mode: OperationalMode,
     mode_notice: Option<String>,
     status_message: Option<String>,
     error_message: Option<String>,
-    verify_rx: Option<Receiver<Result<HyperliquidVerification, String>>>,
+    verify_rx: Option<Receiver<Result<WalletDiscoverySnapshot, String>>>,
     verification: Option<HyperliquidVerification>,
+    last_discovery: Option<WalletDiscoverySnapshot>,
     integrity_verified: bool,
     testnet_probe_rx: Option<Receiver<Result<String, String>>>,
     testnet_probe_summary: Option<String>,
@@ -92,7 +95,8 @@ pub struct TreasuryWorkspace {
 
 impl Default for TreasuryWorkspace {
     fn default() -> Self {
-        let store = TreasuryStore::default_store().ok();
+        let active_network = TradingNetwork::Testnet;
+        let store = TreasuryStore::default_store_for(active_network).ok();
         let (profile, has_key, init_err) = match &store {
             Some(s) => match s.load_profile() {
                 Ok(p) => (p, s.has_protected_key(), None),
@@ -121,6 +125,7 @@ impl Default for TreasuryWorkspace {
         let wallet_auth_checked = profile.as_ref().is_some_and(|p| p.wallet_authorized);
 
         Self {
+            active_network,
             store,
             profile,
             has_protected_key: has_key,
@@ -138,6 +143,7 @@ impl Default for TreasuryWorkspace {
             error_message: init_err,
             verify_rx: None,
             verification: None,
+            last_discovery: None,
             integrity_verified: false,
             testnet_probe_rx: None,
             testnet_probe_summary: None,
@@ -181,6 +187,98 @@ fn scrub_string(s: &mut String) {
 }
 
 impl TreasuryWorkspace {
+    pub fn active_network(&self) -> TradingNetwork {
+        self.active_network
+    }
+
+    /// Switches between isolated Testnet and Mainnet credential vaults cleanly,
+    /// scrubbing any unsaved private key buffer and resetting venue discovery state.
+    pub fn set_network(&mut self, network: TradingNetwork) {
+        if self.active_network == network {
+            return;
+        }
+        self.active_network = network;
+        scrub_string(&mut self.private_key_input);
+        self.reveal_key = false;
+        self.replacing_credentials = false;
+        self.confirm_removal = false;
+        self.verify_rx = None;
+        self.verification = None;
+        self.last_discovery = None;
+        self.integrity_verified = false;
+        self.store = TreasuryStore::default_store_for(network).ok();
+        let (profile, has_key, init_err) = match &self.store {
+            Some(s) => match s.load_profile() {
+                Ok(p) => (p, s.has_protected_key(), None),
+                Err(e) => (
+                    None,
+                    s.has_protected_key(),
+                    Some(telemetry::redact_diagnostic(&format!("{e:#}"))),
+                ),
+            },
+            None => (
+                None,
+                false,
+                Some("OS state directory unavailable for Treasury credential storage.".into()),
+            ),
+        };
+        self.profile = profile;
+        self.has_protected_key = has_key;
+        self.error_message = init_err;
+        self.status_message = Some(format!(
+            "Switched Treasury vault to {} (isolated credentials & wallet scope).",
+            network.label()
+        ));
+        self.mode = if self.profile.as_ref().is_some_and(|p| p.emergency_suspended) {
+            OperationalMode::Suspended
+        } else {
+            OperationalMode::Dormant
+        };
+        self.wallet_address_input = self
+            .profile
+            .as_ref()
+            .map(|p| p.dedicated_wallet_address.clone())
+            .unwrap_or_default();
+        self.risk_ack_checked = self.profile.as_ref().is_some_and(|p| p.risk_acknowledged);
+        self.wallet_auth_checked = self.profile.as_ref().is_some_and(|p| p.wallet_authorized);
+    }
+
+    pub fn discovered_equity_usd(&self) -> Option<rust_decimal::Decimal> {
+        self.verification.as_ref().map(|v| v.account_equity_usd)
+    }
+
+    pub fn discovered_instruments(&self) -> Vec<String> {
+        self.last_discovery
+            .as_ref()
+            .map(|d| {
+                d.instruments
+                    .iter()
+                    .take(6)
+                    .map(|i| i.symbol.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn trigger_active_wallet_discovery(&mut self, ctx: &egui::Context) {
+        if let Some(p) = self.profile.clone() {
+            if self.verify_rx.is_none() {
+                self.start_hyperliquid_verification(&p, ctx);
+            }
+        }
+    }
+
+    pub fn set_selected_strategy_artifact(
+        &mut self,
+        path: &std::path::Path,
+        cfg: crate::fang_engine::UnifiedStrategyConfig,
+        sha3: String,
+    ) {
+        self.strategy_config_path = path.display().to_string();
+        self.loaded_strategy_cfg = Some((cfg, sha3));
+        self.strategy_config_error = None;
+    }
+
     pub fn mode(&self) -> OperationalMode {
         self.mode
     }
@@ -296,13 +394,20 @@ impl TreasuryWorkspace {
         if let Some(result) = recv {
             self.verify_rx = None;
             match result {
-                Ok(v) => {
+                Ok(snap) => {
+                    let v = snap.verification.clone();
                     self.status_message = Some(format!(
-                        "Hyperliquid account verified ({} mode · equity ${:.2} · available collateral ${:.2} · {} ms).",
-                        v.account_mode, v.account_equity_usd, v.withdrawable_collateral_usd, v.latency_ms
+                        "[{}] Hyperliquid verified ({} mode · equity ${:.2} · available ${:.2} · {} instruments · {} ms).",
+                        snap.network.label(),
+                        v.account_mode,
+                        v.account_equity_usd,
+                        v.withdrawable_collateral_usd,
+                        snap.instruments.len(),
+                        v.latency_ms
                     ));
                     self.error_message = None;
                     self.verification = Some(v);
+                    self.last_discovery = Some(snap);
                     events.offering_illuminated = true;
                 }
                 Err(err) => {
@@ -399,6 +504,27 @@ impl TreasuryWorkspace {
                     .strong()
                     .color(AMETHYST),
             );
+            let net_col = if self.active_network.is_testnet() {
+                CYAN
+            } else {
+                GOLD
+            };
+            badge(
+                ui,
+                &format!("{} VAULT", self.active_network.label()),
+                net_col,
+            );
+            for net in [TradingNetwork::Testnet, TradingNetwork::Mainnet] {
+                if ui
+                    .selectable_label(
+                        self.active_network == net,
+                        RichText::new(net.label()).monospace().size(10.0),
+                    )
+                    .clicked()
+                {
+                    self.set_network(net);
+                }
+            }
             ui.label(
                 RichText::new("DEDICATED WALLET VAULT  ·  THE OFFERING  ·  OPERATIONAL CONTROL")
                     .monospace()
@@ -810,7 +936,15 @@ impl TreasuryWorkspace {
                         .clicked()
                     {
                         if let Some(store) = &self.store {
-                            match store.save_offering(
+                            let peer_net = if self.active_network.is_testnet() {
+                                TradingNetwork::Mainnet
+                            } else {
+                                TradingNetwork::Testnet
+                            };
+                            let peer_store = TreasuryStore::default_store_for(peer_net).ok();
+                            match store.save_offering_for_network(
+                                self.active_network,
+                                peer_store.as_ref(),
                                 &self.wallet_address_input,
                                 &self.private_key_input,
                                 self.risk_ack_checked,
@@ -821,13 +955,16 @@ impl TreasuryWorkspace {
                                     self.reveal_key = false;
                                     self.replacing_credentials = false;
                                     self.verification = None;
+                                    self.last_discovery = None;
                                     self.has_protected_key = true;
                                     self.integrity_verified = true;
                                     self.status_message = Some(format!(
-                                        "The Offering accepted: dedicated wallet {} sealed in {}. Verify Hyperliquid account next.",
+                                        "[{}] Dedicated wallet {} sealed in {}. Auto-discovering collateral & instruments...",
+                                        self.active_network.label(),
                                         treasury::mask_address(&profile.dedicated_wallet_address),
                                         profile.protection_backend.label()
                                     ));
+                                    self.start_hyperliquid_verification(&profile, ui.ctx());
                                     self.profile = Some(profile);
                                     self.error_message = None;
                                     events.offering_illuminated = true;
@@ -1617,6 +1754,7 @@ impl TreasuryWorkspace {
     }
 
     fn start_hyperliquid_verification(&mut self, profile: &TreasuryProfile, ctx: &egui::Context) {
+        let network = self.active_network;
         let wallet = profile.dedicated_wallet_address.clone();
         let signer = profile.derived_signer_address.clone();
         let ctx = ctx.clone();
@@ -1627,7 +1765,7 @@ impl TreasuryWorkspace {
         std::thread::Builder::new()
             .name("hydra-treasury-verify".into())
             .spawn(move || {
-                let res = treasury::verify_hyperliquid_account(&wallet, &signer)
+                let res = treasury::verify_wallet_for_network(network, &wallet, Some(&signer))
                     .map_err(|e| telemetry::redact_diagnostic(&format!("{e:#}")));
                 let _ = tx.send(res);
                 ctx.request_repaint();

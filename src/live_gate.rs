@@ -1066,6 +1066,111 @@ pub fn restricted_pilot_consent_text(limits: &MonitoredPilotLimits) -> String {
     )
 }
 
+/// Canonical verbatim consent text required before autonomous Hyperliquid Testnet execution.
+pub fn autonomous_testnet_consent_text(limits: &MonitoredPilotLimits) -> String {
+    format!(
+        "I AUTHORIZE AUTONOMOUS EXECUTION ON HYPERLIQUID TESTNET SANDBOX ({}) WITH MAX ALLOCATED {} TESTNET USD, MAX ORDER {} USD, MAX EXPOSURE {} USD, MAX LEVERAGE {}X, MAX DAILY LOSS {} USD, MAX SESSION LOSS {} USD",
+        limits.wallet_address.trim().to_ascii_lowercase(),
+        limits.max_allocated_capital_usd.normalize(),
+        limits.max_order_notional_usd.normalize(),
+        limits.max_aggregate_exposure_usd.normalize(),
+        limits.max_leverage.normalize(),
+        limits.max_daily_loss_usd.normalize(),
+        limits.max_session_loss_usd.normalize(),
+    )
+}
+
+/// Inputs for autonomous Hyperliquid Testnet session activation (strictly independent of
+/// Mainnet profitability certification, while still bound to isolated Testnet Treasury + policy).
+pub struct TestnetSessionRequest<'a> {
+    pub strategy_config_sha3: &'a str,
+    pub risk_policy_sha3: &'a str,
+    pub limits: MonitoredPilotLimits,
+    pub owner_consent_statement: &'a str,
+    pub adapter_account: &'a str,
+    pub engine_signer: &'a str,
+    pub treasury_profile: Option<&'a crate::treasury::TreasuryProfile>,
+    pub treasury_key_present: bool,
+    pub emergency_suspended: bool,
+    pub now_ms: i64,
+}
+
+/// Mint a `TestnetSandbox` session grant using an isolated Testnet Treasury wallet and owner consent.
+/// Structurally cannot authorize `ProductionMainnet` transports.
+pub fn authorize_autonomous_testnet_session(
+    req: TestnetSessionRequest<'_>,
+) -> Result<MonitoredPilotGrant> {
+    let mut reasons: Vec<String> = Vec::new();
+    if let Err(e) = req.limits.validate() {
+        reasons.push(format!("invalid owner ceilings: {e}"));
+    }
+    if req.emergency_suspended {
+        reasons.push("emergency suspension active".into());
+    }
+    if req.strategy_config_sha3.len() != 64 {
+        reasons.push("deployed strategy configuration digest missing".into());
+    }
+    if req.risk_policy_sha3.trim().is_empty() {
+        reasons.push("risk policy digest missing".into());
+    }
+    let wallet = req.limits.wallet_address.trim().to_ascii_lowercase();
+    match req.treasury_profile {
+        Some(p) => {
+            if !(p.wallet_authorized && p.risk_acknowledged && req.treasury_key_present) {
+                reasons.push(
+                    "Testnet Treasury wallet not authorized / risk not acknowledged / key absent"
+                        .into(),
+                );
+            }
+            if p.emergency_suspended {
+                reasons.push("Testnet Treasury emergency suspension active".into());
+            }
+            if !p.protection_backend.is_encrypted_at_rest() {
+                reasons.push("Testnet Treasury credential backend is not encrypted at rest".into());
+            }
+            if !p.dedicated_wallet_address.eq_ignore_ascii_case(&wallet) {
+                reasons.push("session wallet does not match Testnet Treasury wallet".into());
+            }
+            if !p
+                .derived_signer_address
+                .eq_ignore_ascii_case(req.engine_signer)
+            {
+                reasons.push("engine signer does not match Testnet Treasury signer".into());
+            }
+        }
+        None => reasons.push("no Testnet Treasury profile configured".into()),
+    }
+    if !req.adapter_account.eq_ignore_ascii_case(&wallet) {
+        reasons.push("testnet adapter account does not match session wallet".into());
+    }
+    if req.owner_consent_statement.trim() != autonomous_testnet_consent_text(&req.limits) {
+        reasons.push("owner consent statement does not match required Testnet consent text".into());
+    }
+    ensure!(
+        reasons.is_empty(),
+        "autonomous Testnet activation refused: {}",
+        reasons.join("; ")
+    );
+    let session_ms = (req.limits.pilot_session_duration_secs as i64).saturating_mul(1_000);
+    let lease_ms = (req.limits.operator_supervision_lease_secs as i64).saturating_mul(1_000);
+    Ok(MonitoredPilotGrant {
+        session_id: uuid::Uuid::new_v4().to_string(),
+        scope: PilotGrantScope::TestnetSandbox,
+        account_address: wallet,
+        signer_address: req.engine_signer.to_ascii_lowercase(),
+        strategy_config_sha3: req.strategy_config_sha3.to_string(),
+        risk_policy_sha3: req.risk_policy_sha3.to_string(),
+        build_identity: crate::trusted_evidence::build_identity(),
+        owner_consent_statement: req.owner_consent_statement.trim().to_string(),
+        limits: req.limits,
+        granted_at_ms: req.now_ms,
+        session_expires_at_ms: req.now_ms.saturating_add(session_ms),
+        supervision_expires_at_ms: req.now_ms.saturating_add(lease_ms.min(session_ms)),
+        last_renewed_at_ms: req.now_ms,
+        evidence_digest: "testnet_sandbox_functional_autonomous".into(),
+    })
+}
+
 /// Inputs for the single trusted real-money restricted pilot minting path.
 pub struct MainnetPilotRequest<'a> {
     pub trust_store: &'a crate::trusted_evidence::TrustStore,
@@ -1178,6 +1283,9 @@ struct PilotAuthorityState {
     grant: Option<MonitoredPilotGrant>,
     revoked_reason: Option<String>,
     emergency_suspended: bool,
+    entries_paused: bool,
+    entries_paused_reason: Option<String>,
+    expected_grant_scope: Option<PilotGrantScope>,
     supervisor_required: bool,
     supervisor_alive: bool,
     supervisor_issue: Option<String>,
@@ -1278,6 +1386,32 @@ impl PilotAuthorityCell {
         }
     }
 
+    pub fn set_entries_paused(&self, paused: bool, reason: Option<String>) {
+        let mut g = self.inner.lock().unwrap();
+        g.entries_paused = paused;
+        g.entries_paused_reason = if paused {
+            Some(reason.unwrap_or_else(|| "new entries paused by owner".into()))
+        } else {
+            None
+        };
+    }
+
+    pub fn is_entries_paused(&self) -> bool {
+        self.inner.lock().unwrap().entries_paused
+    }
+
+    pub fn entries_paused_reason(&self) -> Option<String> {
+        self.inner.lock().unwrap().entries_paused_reason.clone()
+    }
+
+    pub fn set_expected_grant_scope(&self, scope: Option<PilotGrantScope>) {
+        self.inner.lock().unwrap().expected_grant_scope = scope;
+    }
+
+    pub fn expected_grant_scope(&self) -> Option<PilotGrantScope> {
+        self.inner.lock().unwrap().expected_grant_scope
+    }
+
     pub fn set_supervisor_status(&self, required: bool, alive: bool, issue: Option<String>) {
         let mut g = self.inner.lock().unwrap();
         g.supervisor_required = required;
@@ -1364,6 +1498,9 @@ pub fn require_entry_mutation_authority(
             g.deployed_strategy_config_sha3.clone(),
             g.deployed_risk_policy_sha3.clone(),
             g.emergency_suspended,
+            g.entries_paused,
+            g.entries_paused_reason.clone(),
+            g.expected_grant_scope,
             g.supervisor_required,
             g.supervisor_alive,
             g.supervisor_issue.clone(),
@@ -1382,6 +1519,9 @@ pub fn require_entry_mutation_authority(
         strat_sha_opt,
         risk_sha_opt,
         cell_suspended,
+        entries_paused,
+        entries_paused_reason,
+        expected_scope,
         supervisor_required,
         supervisor_alive,
         supervisor_issue,
@@ -1398,14 +1538,20 @@ pub fn require_entry_mutation_authority(
         !cell_suspended,
         "entry denied: engine emergency suspension active"
     );
+    ensure!(
+        !entries_paused,
+        "entry denied: new entries paused by owner ({})",
+        entries_paused_reason.unwrap_or_else(|| "paused".into())
+    );
     if supervisor_required && !supervisor_alive {
         bail!(
             "entry denied: external watchdog supervisor liveness failed ({})",
             supervisor_issue.unwrap_or_else(|| "supervisor missing or heartbeat stale".into())
         );
     }
+    let grant_required = ctx.production || expected_scope.is_some();
     let Some(grant) = grant else {
-        if ctx.production {
+        if grant_required {
             bail!(
                 "entry denied: no active restricted pilot grant{}",
                 revoked
@@ -1474,15 +1620,21 @@ pub fn require_entry_mutation_authority(
             }
         }
     }
-    if ctx.production {
+    if ctx.production || expected_scope.is_some() {
+        let required_scope = if ctx.production {
+            PilotGrantScope::ProductionMainnet
+        } else {
+            expected_scope.unwrap_or(PilotGrantScope::TestnetSandbox)
+        };
         ensure!(
-            grant.scope == PilotGrantScope::ProductionMainnet,
-            "entry denied: grant scope {:?} cannot authorize production",
-            grant.scope
+            grant.scope == required_scope,
+            "entry denied: grant scope {:?} does not match required transport scope {:?}",
+            grant.scope,
+            required_scope
         );
         ensure!(
             grant.account_address.eq_ignore_ascii_case(ctx.account),
-            "entry denied: grant account does not match production account"
+            "entry denied: grant account does not match venue account"
         );
         ensure!(
             grant.signer_address.eq_ignore_ascii_case(ctx.signer),

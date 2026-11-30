@@ -152,6 +152,7 @@ pub struct Engine {
     settlement_cursor_ms: i64,
     supervisor_heartbeat_timeout_ms: i64,
     supervisor_started_ms: i64,
+    disabled_strategies: std::collections::BTreeSet<String>,
 }
 
 impl Drop for Engine {
@@ -326,7 +327,7 @@ impl Engine {
                 }
             }
         }
-        let ownership = if cfg.live_trading && any_prod {
+        let ownership = if cfg.live_trading && (any_prod || treasury_root.is_some()) {
             let account = crate::ownership::configured_account(&cfg)?
                 .context("live trading requires an account identity")?;
             storage.bind_trading_account(&account, false)?;
@@ -657,6 +658,7 @@ impl Engine {
             settlement_cursor_ms,
             supervisor_heartbeat_timeout_ms: 30_000,
             supervisor_started_ms: now_init_ms,
+            disabled_strategies: std::collections::BTreeSet::new(),
         };
         engine.persist_risk_state();
         Ok(engine)
@@ -1685,6 +1687,44 @@ impl Engine {
         } else {
             Utc::now().timestamp_millis()
         };
+        if !self.learning_samples.is_empty() {
+            let mut by_strat: BTreeMap<String, (usize, usize, f64)> = BTreeMap::new();
+            for s in &self.learning_samples {
+                let entry = by_strat.entry(s.strategy.clone()).or_insert((0, 0, 0.0));
+                entry.0 += 1;
+                if s.normalized_r > 0.0 {
+                    entry.1 += 1;
+                }
+                entry.2 += s.normalized_r;
+            }
+            for (strat, (count, wins, sum_r)) in by_strat {
+                if count >= 5 {
+                    let mean_r = sum_r / count as f64;
+                    let win_rate = wins as f64 / count as f64;
+                    if (mean_r < -0.15 || (win_rate < 0.25 && mean_r < 0.0))
+                        && self.disabled_strategies.insert(strat.clone())
+                    {
+                        self.control_authority.record_decision(
+                            crate::engine_ipc::DecisionExplanation {
+                                timestamp_ms: as_of_ms,
+                                symbol: "*".into(),
+                                strategy: strat,
+                                outcome: "strategy_disabled".into(),
+                                reason: format!(
+                                    "Auto-disabled deteriorating strategy ({count} trades, mean R {mean_r:.2}, win {:.0}%)",
+                                    win_rate * 100.0
+                                ),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let dominant_regime = regimes
+            .values()
+            .next()
+            .map(|r| format!("{r:?}"))
+            .unwrap_or_else(|| "Unknown".into());
         let ensemble: Option<EnsembleRanking> = if self.learning_samples.is_empty() {
             None
         } else {
@@ -1695,8 +1735,9 @@ impl Engine {
                 "rsi_divergence".to_string(),
                 "trend_continuation".to_string(),
                 "volatility_breakout".to_string(),
+                "funding_aware_carry".to_string(),
             ];
-            rank_and_weight_ensemble(
+            let mut ranked = rank_and_weight_ensemble(
                 as_of_ms,
                 "*",
                 OutcomeSource::CallerSuppliedNormalizedR,
@@ -1706,7 +1747,16 @@ impl Engine {
                 150.0,
                 self.unified_cfg.round_trip_cost_bps,
             )
-            .ok()
+            .ok();
+            if let Some(ref mut ens) = ranked {
+                for row in &mut ens.entries {
+                    if self.disabled_strategies.contains(&row.strategy) {
+                        row.weight = 0.0;
+                        row.deteriorated = true;
+                    }
+                }
+            }
+            ranked
         };
 
         let input = FangMarketInput {
@@ -1727,7 +1777,45 @@ impl Engine {
             occupied_symbols: occupied,
             confidence_floor: crate::fang_engine::DEFAULT_PLANNING_CONFIDENCE_FLOOR,
         };
-        FangUnifiedPlanner::evaluate_and_plan(&input, &budget, &self.unified_cfg, ensemble.as_ref())
+        let mut plan_out = FangUnifiedPlanner::evaluate_and_plan(
+            &input,
+            &budget,
+            &self.unified_cfg,
+            ensemble.as_ref(),
+        )?;
+        plan_out.report.selected.retain(|c| {
+            if self.disabled_strategies.contains(&c.signal.strategy) {
+                self.control_authority
+                    .record_decision(crate::engine_ipc::DecisionExplanation {
+                        timestamp_ms: as_of_ms,
+                        symbol: c.signal.symbol.clone(),
+                        strategy: c.signal.strategy.clone(),
+                        outcome: "strategy_disabled".into(),
+                        reason: "Strategy disabled after verified negative performance".into(),
+                    });
+                false
+            } else {
+                true
+            }
+        });
+        let top_strategy = plan_out
+            .report
+            .selected
+            .first()
+            .map(|c| c.signal.strategy.clone())
+            .or_else(|| {
+                ensemble.as_ref().and_then(|e| {
+                    e.entries
+                        .iter()
+                        .filter(|s| s.weight > 0.0 && !s.deteriorated)
+                        .max_by(|a, b| a.weight.total_cmp(&b.weight))
+                        .map(|s| s.strategy.clone())
+                })
+            })
+            .unwrap_or_else(|| "capital_preservation".into());
+        self.control_authority
+            .set_active_strategy_and_regime(top_strategy, dominant_regime);
+        Ok(plan_out)
     }
 
     /// Executes one authoritative converged engine tick (snapshots -> recovery -> native stops
@@ -1739,6 +1827,7 @@ impl Engine {
     /// Executes one authoritative converged engine tick at an explicit clock timestamp `now_ms`,
     /// enabling deterministic verification of monitored-pilot supervision leases & session limits.
     pub async fn step_once_at(&mut self, tick: u64, now_ms: i64) -> Result<EngineStepSummary> {
+        let tick_started = std::time::Instant::now();
         let mut summary = EngineStepSummary {
             tick,
             ..Default::default()
@@ -2091,6 +2180,7 @@ impl Engine {
 
         // === 4. Fail-closed admission gate on suspension, unresolved intents, missing protection, watchdog or pilot expiry/loss ===
         let active_grant = self.control_authority.pilot.snapshot();
+        let entries_paused = self.control_authority.is_entries_paused();
         let entry_block_reason = if let Some(ref w_err) = watchdog_block_reason {
             w_err.clone()
         } else if self.control_authority.is_emergency_suspended() {
@@ -2105,6 +2195,11 @@ impl Engine {
             self.aegis_breaker_reason
                 .clone()
                 .unwrap_or_else(|| "aegis_breaker_latched".into())
+        } else if entries_paused {
+            self.control_authority
+                .pilot
+                .entries_paused_reason()
+                .unwrap_or_else(|| "entries_paused_by_owner".into())
         } else if let Some(ref grant) = active_grant {
             if !grant.is_active_at(now_ms) {
                 "pilot_lease_or_session_expired".to_string()
@@ -2119,6 +2214,14 @@ impl Engine {
             }
         } else if any_prod && self.cfg.live_trading {
             "no_active_restricted_pilot_grant".to_string()
+        } else if self
+            .control_authority
+            .pilot
+            .expected_grant_scope()
+            .is_some()
+            && self.cfg.live_trading
+        {
+            "no_active_autonomous_session_grant".to_string()
         } else if !self.cfg.live_trading {
             format!(
                 "mode_{}_entries_disabled",
@@ -2128,12 +2231,20 @@ impl Engine {
             String::new()
         };
 
-        let pilot_blocked = if let Some(ref grant) = active_grant {
+        let pilot_blocked = if entries_paused {
+            true
+        } else if let Some(ref grant) = active_grant {
             !grant.is_active_at(now_ms)
                 || (-self.daily_pnl_usd >= grant.limits().max_daily_loss_usd)
                 || (-self.session_pnl_usd >= grant.limits().max_session_loss_usd)
         } else {
-            any_prod && self.cfg.live_trading
+            (any_prod
+                || self
+                    .control_authority
+                    .pilot
+                    .expected_grant_scope()
+                    .is_some())
+                && self.cfg.live_trading
         };
         if watchdog_block_reason.is_some()
             || self.control_authority.is_emergency_suspended()
@@ -2147,6 +2258,8 @@ impl Engine {
                 self.heartbeat.persist(&self.storage, self.session_id).ok();
             }
             self.control_authority
+                .set_tick_latency_ms(tick_started.elapsed().as_millis() as u64);
+            self.control_authority
                 .record_tick(tick, now_ms, &entry_block_reason);
             if self.dash.is_some() {
                 self.update_dashboard(tick, &snapshots);
@@ -2156,6 +2269,19 @@ impl Engine {
 
         // === 5. Shared FANG unified plan + AEGIS sovereign risk + precision rounding -> durable execution ===
         let plan_out = self.unified_planning_step(tick, &snapshots)?;
+        for rej in plan_out.report.rejected.iter().take(2) {
+            let mut parts = rej.id.rsplitn(3, '-');
+            let strat = parts.next().unwrap_or("fang").to_string();
+            let sym = parts.next().unwrap_or(&rej.id).to_string();
+            self.control_authority
+                .record_decision(crate::engine_ipc::DecisionExplanation {
+                    timestamp_ms: now_ms,
+                    symbol: sym,
+                    strategy: strat,
+                    outcome: "fang_rejected".into(),
+                    reason: format!("{:?}", rej.reason),
+                });
+        }
         summary.planned_candidates = plan_out.report.selected.len();
         let candles_by_sym: BTreeMap<String, Vec<crate::core::Candle>> = snapshots
             .iter()
@@ -2447,7 +2573,15 @@ impl Engine {
                 (self.high_water_equity_usd > Decimal::ZERO).then_some(self.high_water_equity_usd),
             );
 
-            if active_now.is_some() || (any_prod && self.cfg.live_trading) {
+            if active_now.is_some()
+                || ((any_prod
+                    || self
+                        .control_authority
+                        .pilot
+                        .expected_grant_scope()
+                        .is_some())
+                    && self.cfg.live_trading)
+            {
                 let (acct_id, signer_id) = self
                     .venues
                     .iter()
@@ -2479,6 +2613,15 @@ impl Engine {
                     let msg = err.to_string();
                     let _ = self.storage.record_error(self.session_id, "pilot", &msg);
                     self.push_signal_row(sig, "blocked: pilot ceiling");
+                    self.control_authority.record_decision(
+                        crate::engine_ipc::DecisionExplanation {
+                            timestamp_ms: now_ms,
+                            symbol: sig.symbol.clone(),
+                            strategy: sig.strategy.clone(),
+                            outcome: "pilot_rejected".into(),
+                            reason: msg,
+                        },
+                    );
                     continue;
                 }
             }
@@ -2561,6 +2704,14 @@ impl Engine {
                 }
                 let _ = self.storage.record_error(self.session_id, "risk", &msg);
                 self.push_signal_row(sig, &format!("blocked: {}", truncate_reason(&msg)));
+                self.control_authority
+                    .record_decision(crate::engine_ipc::DecisionExplanation {
+                        timestamp_ms: now_ms,
+                        symbol: sig.symbol.clone(),
+                        strategy: sig.strategy.clone(),
+                        outcome: "aegis_rejected".into(),
+                        reason: msg,
+                    });
                 continue;
             }
 
@@ -2648,6 +2799,21 @@ impl Engine {
                                 .finish_intent(&intent.id, "applied", Some(&res))?;
                             self.push_fill_row(&intent, &res, "open", None);
                             self.push_signal_row(sig, "filled");
+                            self.control_authority.record_decision(
+                                crate::engine_ipc::DecisionExplanation {
+                                    timestamp_ms: now_ms,
+                                    symbol: sig.symbol.clone(),
+                                    strategy: sig.strategy.clone(),
+                                    outcome: "filled".into(),
+                                    reason: format!(
+                                        "{} {:.4} @ ${:.2} (edge {:.1} bps)",
+                                        sig.side.as_str(),
+                                        res.filled_size,
+                                        res.avg_fill_price.unwrap_or(final_px),
+                                        sig.expected_edge_bps
+                                    ),
+                                },
+                            );
                             self.drought.clear_for(&sig.symbol);
 
                             // Record the trade's exact original entry risk (|entry - stop| * filled_qty)
@@ -2700,6 +2866,8 @@ impl Engine {
         if tick.is_multiple_of((10_000 / poll_ms.max(1)).max(1)) {
             self.heartbeat.persist(&self.storage, self.session_id).ok();
         }
+        self.control_authority
+            .set_tick_latency_ms(tick_started.elapsed().as_millis() as u64);
         self.control_authority
             .record_tick(tick, now_ms, &entry_block_reason);
         if self.dash.is_some() {
