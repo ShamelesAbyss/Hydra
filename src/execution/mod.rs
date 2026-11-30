@@ -21,6 +21,7 @@ pub struct ExecutionEngine {
     authority: Option<(crate::aegis::Aegis, f64)>,
     ledger: Option<crate::ledger::FinancialLedger>,
     pilot: Option<crate::live_gate::PilotAuthorityCell>,
+    treasury_root: Option<std::path::PathBuf>,
 }
 
 /// Conservative taker-fee estimate (5 bps) applied when revalidating rounded entries.
@@ -34,7 +35,13 @@ impl ExecutionEngine {
             authority: None,
             ledger: None,
             pilot: None,
+            treasury_root: None,
         }
+    }
+
+    pub fn with_treasury_root(mut self, root: Option<std::path::PathBuf>) -> Self {
+        self.treasury_root = root;
+        self
     }
 
     /// Attach the shared restricted-pilot authority checked at the durable execution boundary.
@@ -138,10 +145,17 @@ impl ExecutionEngine {
         }
         let production = venue.is_production_venue();
         if production && intent.reduce_only {
-            crate::live_gate::require_risk_reduction_authority(
-                crate::live_gate::ExecutionChannel::ProductionEngine,
-                self.live,
-            )?;
+            match self.treasury_root.as_ref() {
+                Some(r) => crate::live_gate::require_risk_reduction_authority_at(
+                    &crate::treasury::TreasuryStore::new(r.clone()),
+                    crate::live_gate::ExecutionChannel::ProductionEngine,
+                    self.live,
+                )?,
+                None => crate::live_gate::require_risk_reduction_authority(
+                    crate::live_gate::ExecutionChannel::ProductionEngine,
+                    self.live,
+                )?,
+            }
         }
         if production && !intent.reduce_only {
             ensure!(
@@ -212,12 +226,25 @@ impl ExecutionEngine {
                 let fee = (notional * Decimal::new(ENTRY_FEE_ESTIMATE_BPS, 4)).round_dp(6);
                 let current_exposure: Decimal = account.exposure_by_market.values().copied().sum();
                 let (_, engine_signer) = venue.account_identity().unwrap_or_default();
-                let suspended = crate::live_gate::LiveAuthorizationRequest::from_treasury_store(
-                    crate::live_gate::ExecutionChannel::ProductionEngine,
-                    self.live,
-                    false,
-                )
-                .emergency_suspended;
+                let suspended = match self.treasury_root.as_ref() {
+                    Some(r) => {
+                        crate::live_gate::LiveAuthorizationRequest::from_treasury_store_at(
+                            &crate::treasury::TreasuryStore::new(r.clone()),
+                            crate::live_gate::ExecutionChannel::ProductionEngine,
+                            self.live,
+                            false,
+                        )
+                        .emergency_suspended
+                    }
+                    None => {
+                        crate::live_gate::LiveAuthorizationRequest::from_treasury_store(
+                            crate::live_gate::ExecutionChannel::ProductionEngine,
+                            self.live,
+                            false,
+                        )
+                        .emergency_suspended
+                    }
+                };
                 crate::live_gate::require_entry_mutation_authority(
                     self.pilot.as_ref(),
                     &crate::live_gate::EntryMutationContext {

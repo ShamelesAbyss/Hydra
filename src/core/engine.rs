@@ -150,6 +150,8 @@ pub struct Engine {
     account_stream: Option<crate::account_stream::AccountStreamHandle>,
     last_ws_reconnect_seen: u64,
     settlement_cursor_ms: i64,
+    supervisor_heartbeat_timeout_ms: i64,
+    supervisor_started_ms: i64,
 }
 
 impl Drop for Engine {
@@ -266,23 +268,74 @@ impl Engine {
         instrument_constraints: BTreeMap<String, InstrumentOrderConstraints>,
         install_ctrlc: bool,
     ) -> Result<Self> {
+        Self::new_with_venues_scoped(
+            cfg,
+            storage,
+            venues,
+            symbols,
+            live_override,
+            dash,
+            control_authority,
+            sovereign_policy,
+            unified_cfg,
+            settlement_store,
+            instrument_constraints,
+            install_ctrlc,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_with_venues_scoped(
+        cfg: AppConfig,
+        storage: Storage,
+        venues: Vec<Box<dyn VenueAdapter>>,
+        symbols: Vec<String>,
+        live_override: bool,
+        dash: Option<SharedDash>,
+        control_authority: Option<EngineControlAuthority>,
+        sovereign_policy: Option<SovereignRiskPolicy>,
+        unified_cfg: Option<UnifiedStrategyConfig>,
+        settlement_store: Option<SettlementStore>,
+        instrument_constraints: BTreeMap<String, InstrumentOrderConstraints>,
+        install_ctrlc: bool,
+        treasury_root: Option<&std::path::Path>,
+    ) -> Result<Self> {
         crate::execution::authorized_live(cfg.live_trading, live_override)?;
         let any_prod = venues.iter().any(|v| v.is_production_venue());
         if cfg.live_trading && any_prod {
-            let req = crate::live_gate::LiveAuthorizationRequest::from_treasury_store(
-                crate::live_gate::ExecutionChannel::ProductionEngine,
-                cfg.live_trading,
-                live_override,
-            );
-            crate::live_gate::require_live_runtime_construction(&req)?;
+            match treasury_root {
+                Some(r) => {
+                    let tstore = crate::treasury::TreasuryStore::new(r.to_path_buf());
+                    let req = crate::live_gate::LiveAuthorizationRequest::from_treasury_store_at(
+                        &tstore,
+                        crate::live_gate::ExecutionChannel::ProductionEngine,
+                        cfg.live_trading,
+                        live_override,
+                    );
+                    crate::live_gate::require_live_runtime_construction_at(&tstore, &req)?;
+                }
+                None => {
+                    let req = crate::live_gate::LiveAuthorizationRequest::from_treasury_store(
+                        crate::live_gate::ExecutionChannel::ProductionEngine,
+                        cfg.live_trading,
+                        live_override,
+                    );
+                    crate::live_gate::require_live_runtime_construction(&req)?;
+                }
+            }
         }
         let ownership = if cfg.live_trading && any_prod {
             let account = crate::ownership::configured_account(&cfg)?
                 .context("live trading requires an account identity")?;
             storage.bind_trading_account(&account, false)?;
+            let own_root = match treasury_root {
+                Some(r) => r.join("ownership"),
+                None => crate::ownership::AccountOwnership::default_root()?,
+            };
             Some(crate::ownership::AccountOwnership::acquire(
-                &crate::ownership::AccountOwnership::default_root()?,
-                &account,
+                &own_root, &account,
             )?)
         } else {
             None
@@ -390,7 +443,9 @@ impl Engine {
                 Some(storage.clone()),
             ),
         };
-        execution = execution.with_pilot_authority(authority.pilot.clone());
+        execution = execution
+            .with_pilot_authority(authority.pilot.clone())
+            .with_treasury_root(treasury_root.map(|p| p.to_path_buf()));
         for v in &venues {
             v.attach_pilot_authority(authority.pilot.clone());
         }
@@ -429,13 +484,39 @@ impl Engine {
             authority.pilot.set_deployed_digests(cs, rs);
         }
 
-        // Reconstruct durable execution journal from open positions; unknown ownership stays
-        // `"unattributed"` so protective stops keep working while entry gating stays honest.
+        // Reconstruct durable execution journal from open positions AND unresolved DB intents;
+        // unknown ownership stays `"unattributed"` so protective stops work while entry gating holds.
         let mut restored_journal = Vec::new();
+        let mut startup_unresolved_hold = false;
+        if let Ok(unresolved) = storage.list_unresolved_intents() {
+            if !unresolved.is_empty() {
+                startup_unresolved_hold = true;
+            }
+            for (_id, intent) in unresolved {
+                restored_journal.push(ExecutionJournalRecord {
+                    cloid: intent.id,
+                    exchange_oid: None,
+                    symbol: intent.symbol,
+                    side: intent.side,
+                    owner_strategy: intent
+                        .source_signal
+                        .unwrap_or_else(|| "unattributed".into()),
+                    requested_qty: Decimal::try_from(intent.size).unwrap_or(Decimal::ZERO),
+                    limit_price: intent.limit_price.and_then(|p| Decimal::try_from(p).ok()),
+                    filled_qty: Decimal::ZERO,
+                    state: OrderLifecycleState::Submitted,
+                    submitted_at_ms: intent.created_at.timestamp_millis(),
+                });
+            }
+        }
         if let Ok(open) = storage.list_open_positions() {
             for p in open {
                 if let Ok(qty) = Decimal::try_from(p.size.abs()) {
-                    if qty > Decimal::ZERO {
+                    if qty > Decimal::ZERO
+                        && !restored_journal.iter().any(|r| {
+                            r.symbol == p.symbol && r.state == OrderLifecycleState::Submitted
+                        })
+                    {
                         restored_journal.push(ExecutionJournalRecord {
                             cloid: format!("restored-pos-{}", p.id),
                             exchange_oid: None,
@@ -557,7 +638,7 @@ impl Engine {
             settlement_store,
             instrument_constraints: resolved_constraints,
             order_journal: restored_journal,
-            halted_unresolved: false,
+            halted_unresolved: startup_unresolved_hold,
             halted_unprotected: false,
             daily_key: today_key,
             weekly_key: cur_week_key,
@@ -574,9 +655,23 @@ impl Engine {
             account_stream: None,
             last_ws_reconnect_seen: 0,
             settlement_cursor_ms,
+            supervisor_heartbeat_timeout_ms: 30_000,
+            supervisor_started_ms: now_init_ms,
         };
         engine.persist_risk_state();
         Ok(engine)
+    }
+
+    pub fn set_supervisor_heartbeat_timeout_ms(&mut self, timeout_ms: i64) {
+        self.supervisor_heartbeat_timeout_ms = timeout_ms.clamp(250, 300_000);
+    }
+
+    pub fn unified_strategy_config(&self) -> &UnifiedStrategyConfig {
+        &self.unified_cfg
+    }
+
+    pub fn sovereign_risk_policy(&self) -> &SovereignRiskPolicy {
+        &self.sovereign_policy
     }
 
     pub fn set_account_stream(&mut self, stream: crate::account_stream::AccountStreamHandle) {
@@ -1091,19 +1186,6 @@ impl Engine {
                 }
             }
         }
-        if let Ok(open) = self.storage.list_open_positions() {
-            let matching: Vec<_> = open
-                .iter()
-                .filter(|p| p.symbol.eq_ignore_ascii_case(&fill.symbol))
-                .collect();
-            if matching.len() == 1 {
-                if let Some(ref s) = matching[0].strategy {
-                    if !s.trim().is_empty() && s != "unattributed" {
-                        return Some(s.clone());
-                    }
-                }
-            }
-        }
         None
     }
 
@@ -1196,6 +1278,30 @@ impl Engine {
                     if v.is_production_venue()
                         || !msg.contains("does not supply authoritative account funding")
                     {
+                        if let Ok(open) = self.storage.list_open_positions() {
+                            for p in &open {
+                                if let Ok(qty) = Decimal::try_from(p.size.abs()) {
+                                    if qty > Decimal::ZERO {
+                                        let ob = crate::settlement::PendingFundingObligation {
+                                            obligation_id: format!(
+                                                "gap:{}:{}:{}",
+                                                p.symbol.to_ascii_uppercase(),
+                                                since_ms,
+                                                end_ms
+                                            ),
+                                            symbol: p.symbol.clone(),
+                                            interval_start_ms: since_ms,
+                                            interval_end_ms: end_ms,
+                                            position_qty: qty,
+                                            side_label: p.side.clone(),
+                                            resolved: false,
+                                            funding_id: None,
+                                        };
+                                        let _ = store.record_pending_funding(&ob);
+                                    }
+                                }
+                            }
+                        }
                         return Err(e.context("fetch_account_funding failed"));
                     }
                 }
@@ -1272,6 +1378,17 @@ impl Engine {
                 self.record_realized_pnl(lo.verified_net_pnl_usdc);
             }
         }
+        if let Some(ref store) = self.settlement_store {
+            if let Ok((fills_cnt, fees_usd, funding_usd)) = store.summary_totals() {
+                let mut st = self.control_authority.state.lock().unwrap();
+                st.settled_fills_count = fills_cnt;
+                st.settled_fees_usd = fees_usd.round_dp(4).to_string();
+                st.settled_funding_usd = funding_usd.round_dp(4).to_string();
+            }
+            if store.unresolved_pending_funding_count().unwrap_or(0) > 0 {
+                self.halted_unresolved = true;
+            }
+        }
         self.settlement_cursor_ms = end_ms;
         self.persist_risk_state();
         Ok(newly_emitted.len())
@@ -1335,7 +1452,7 @@ impl Engine {
                 open.len(),
                 self.storage.count_unresolved_intents().unwrap_or(0),
                 verified,
-                false,
+                self.aegis_breaker_reason.is_some(),
             );
             return Ok(ProtectiveReconcileReport {
                 entries_blocked_by_caller: blocked,
@@ -1471,7 +1588,7 @@ impl Engine {
             open.len(),
             self.storage.count_unresolved_intents().unwrap_or(0),
             final_rep.protection_verified,
-            false,
+            self.aegis_breaker_reason.is_some(),
         );
         Ok(final_rep)
     }
@@ -1526,7 +1643,7 @@ impl Engine {
             let reg = infer_regime(
                 &snap.candles,
                 &RegimeInferenceConfig {
-                    lookback_bars: 12,
+                    lookback_bars: self.unified_cfg.regime_lookback_bars.clamp(4, 128),
                     ..Default::default()
                 },
             )
@@ -1608,7 +1725,7 @@ impl Engine {
             total_remaining_notional: (max_tot - total_exposure).max(Decimal::ZERO),
             per_symbol_remaining_notional: per_sym_rem,
             occupied_symbols: occupied,
-            confidence_floor: 0.45,
+            confidence_floor: crate::fang_engine::DEFAULT_PLANNING_CONFIDENCE_FLOOR,
         };
         FangUnifiedPlanner::evaluate_and_plan(&input, &budget, &self.unified_cfg, ensemble.as_ref())
     }
@@ -1632,6 +1749,59 @@ impl Engine {
         let any_prod = self.venues.iter().any(|v| v.is_production_venue());
 
         let ipc_snap = self.control_authority.snapshot();
+        // Watchdog mutual liveness check: if supervised by an external watchdog PID,
+        // verify BOTH PID existence and fresh supervisor heartbeat before allowing any new entries.
+        let mut watchdog_block_reason: Option<String> = None;
+        if let Some(spid) = ipc_snap.supervisor_pid {
+            let pid_alive = crate::watchdog::is_process_alive(spid);
+            let last_hb = ipc_snap.last_supervisor_heartbeat_ms;
+            let hb_age_ms = if last_hb > 0 {
+                now_ms.saturating_sub(last_hb)
+            } else {
+                now_ms.saturating_sub(self.supervisor_started_ms)
+            };
+            let hb_fresh = hb_age_ms <= self.supervisor_heartbeat_timeout_ms;
+            if !pid_alive || !hb_fresh {
+                let issue = if !pid_alive {
+                    format!("watchdog_supervisor_dead (pid={spid})")
+                } else {
+                    format!(
+                        "watchdog_heartbeat_stale ({hb_age_ms}ms > {}ms)",
+                        self.supervisor_heartbeat_timeout_ms
+                    )
+                };
+                self.control_authority.pilot.set_supervisor_status(
+                    true,
+                    false,
+                    Some(issue.clone()),
+                );
+                self.control_authority.pilot.revoke(&issue);
+                {
+                    let mut st = self.control_authority.state.lock().unwrap();
+                    st.supervisor_alive = false;
+                    st.active_pilot_session_id = None;
+                    st.pilot_session_remaining_secs = None;
+                    st.pilot_lease_remaining_secs = None;
+                    if !st.emergency_suspended && !st.controlled_close_requested {
+                        st.mode = if st.open_positions > 0 {
+                            "GUARDIAN".into()
+                        } else {
+                            "OBSERVATION".into()
+                        };
+                    }
+                }
+                watchdog_block_reason = Some(issue);
+            } else {
+                self.control_authority
+                    .pilot
+                    .set_supervisor_status(true, true, None);
+                self.control_authority
+                    .state
+                    .lock()
+                    .unwrap()
+                    .supervisor_alive = true;
+            }
+        }
         if ipc_snap.last_supervision_renewed_ms > self.last_ipc_supervision_ms
             && !ipc_snap.emergency_suspended
         {
@@ -1769,9 +1939,161 @@ impl Engine {
             .pilot
             .update_pnl(self.daily_pnl_usd, self.session_pnl_usd);
 
-        // === 4. Fail-closed admission gate on suspension, unresolved intents, missing protection, or pilot expiry/loss ===
+        // Explicit confirmed Controlled Close & Shutdown: flatten open positions via reduce_only,
+        // clean up now-orphan stops, reconcile settlement, and cleanly halt loop on zero exposure.
+        if self.control_authority.snapshot().controlled_close_requested {
+            self.control_authority
+                .pilot
+                .revoke("controlled close and shutdown");
+            let close_res = {
+                let Engine {
+                    portfolio,
+                    execution,
+                    venues,
+                    cfg,
+                    ..
+                } = &mut *self;
+                portfolio.flatten_all(cfg, execution, venues).await
+            };
+            if let Err(e) = close_res {
+                self.halted_unresolved = true;
+                let _ =
+                    self.storage
+                        .record_error(self.session_id, "controlled_close", &e.to_string());
+            }
+            if let Err(e) = self.reconcile_protective_orders().await {
+                self.halted_unprotected = true;
+                let _ = self.storage.record_error(
+                    self.session_id,
+                    "controlled_close_stops",
+                    &e.to_string(),
+                );
+            }
+            let _ = self.reconcile_settlement_from_venues(now_ms).await;
+            let open_after = self
+                .storage
+                .list_open_positions()
+                .map(|v| v.len())
+                .unwrap_or(1);
+            let mut venue_open_count = 0usize;
+            let mut venue_query_failed = false;
+            for v in &self.venues {
+                match v.open_positions().await {
+                    Ok(pos_list) => {
+                        venue_open_count +=
+                            pos_list.iter().filter(|p| p.size.abs() > 1e-12).count();
+                    }
+                    Err(e) => {
+                        venue_query_failed = true;
+                        self.halted_unresolved = true;
+                        let _ = self.storage.record_error(
+                            self.session_id,
+                            "controlled_close_verify",
+                            &e.to_string(),
+                        );
+                    }
+                }
+            }
+            let mut st = self.control_authority.state.lock().unwrap();
+            st.open_positions = open_after.max(venue_open_count);
+            st.active_pilot_session_id = None;
+            st.pilot_session_remaining_secs = None;
+            st.pilot_lease_remaining_secs = None;
+            st.daily_pnl_usd = self.daily_pnl_usd.round_dp(4).to_string();
+            st.session_pnl_usd = self.session_pnl_usd.round_dp(4).to_string();
+            if open_after == 0
+                && venue_open_count == 0
+                && !venue_query_failed
+                && !self.halted_unresolved
+            {
+                st.recovery_status = "controlled_close_complete".into();
+                if !st.emergency_suspended {
+                    st.mode = "DORMANT".into();
+                }
+                self.stop.store(true, Ordering::SeqCst);
+            } else {
+                st.recovery_status = format!(
+                    "controlled_close_incomplete_local={open_after}_venue={venue_open_count}_err={venue_query_failed}"
+                );
+            }
+            drop(st);
+            self.control_authority
+                .record_tick(tick, now_ms, "controlled_close_requested");
+            summary.halts_blocked_entries = true;
+            return Ok(summary);
+        }
+
+        // Sync live financial & pilot telemetry into `EngineControlAuthority` before admission gate.
+        {
+            let eq_val = self.portfolio.last_known_equity();
+            let eq_dec = Decimal::try_from(eq_val.max(0.0)).ok();
+            let dd_pct = match (
+                eq_dec,
+                (self.high_water_equity_usd > Decimal::ZERO).then_some(self.high_water_equity_usd),
+            ) {
+                (Some(eq), Some(hwm)) if hwm > Decimal::ZERO && eq < hwm => Some(
+                    (((hwm - eq) / hwm) * Decimal::from(100u32))
+                        .round_dp(2)
+                        .to_string(),
+                ),
+                (Some(_), Some(_)) => Some("0.00".into()),
+                _ => None,
+            };
+            let mut sym_exp_map = BTreeMap::new();
+            let open_rows = self.storage.list_open_positions().unwrap_or_default();
+            for p in &open_rows {
+                let mark_px = snapshots
+                    .iter()
+                    .find(|s| s.symbol == p.symbol && s.mid.is_finite() && s.mid > 0.0)
+                    .map(|s| s.mid)
+                    .unwrap_or(p.entry_price);
+                if let Ok(ntl) = Decimal::try_from(p.size.abs() * mark_px) {
+                    *sym_exp_map
+                        .entry(p.symbol.trim().to_ascii_uppercase())
+                        .or_insert(Decimal::ZERO) += ntl;
+                }
+            }
+            self.control_authority
+                .pilot
+                .update_position_exposure(open_rows.len(), sym_exp_map);
+            let mut st = self.control_authority.state.lock().unwrap();
+            st.equity_usd = eq_dec.map(|d| d.round_dp(2).to_string());
+            st.drawdown_pct = dd_pct;
+            st.daily_pnl_usd = self.daily_pnl_usd.round_dp(4).to_string();
+            st.session_pnl_usd = self.session_pnl_usd.round_dp(4).to_string();
+            st.recovery_status = if self.halted_unresolved {
+                "unresolved_hold".into()
+            } else if self.halted_unprotected {
+                "unprotected_hold".into()
+            } else {
+                "clean".into()
+            };
+            if let Some(ref grant) = self.control_authority.pilot.snapshot() {
+                if grant.is_active_at(now_ms) {
+                    st.pilot_session_remaining_secs =
+                        Some(grant.session_expires_at_ms().saturating_sub(now_ms).max(0) / 1_000);
+                    st.pilot_lease_remaining_secs = Some(
+                        grant
+                            .supervision_expires_at_ms()
+                            .saturating_sub(now_ms)
+                            .max(0)
+                            / 1_000,
+                    );
+                } else {
+                    st.pilot_session_remaining_secs = Some(0);
+                    st.pilot_lease_remaining_secs = Some(0);
+                }
+            } else {
+                st.pilot_session_remaining_secs = None;
+                st.pilot_lease_remaining_secs = None;
+            }
+        }
+
+        // === 4. Fail-closed admission gate on suspension, unresolved intents, missing protection, watchdog or pilot expiry/loss ===
         let active_grant = self.control_authority.pilot.snapshot();
-        let entry_block_reason = if self.control_authority.is_emergency_suspended() {
+        let entry_block_reason = if let Some(ref w_err) = watchdog_block_reason {
+            w_err.clone()
+        } else if self.control_authority.is_emergency_suspended() {
             "emergency_suspended".to_string()
         } else if self.halted_unresolved {
             "unresolved_recovery_or_settlement_hold".to_string()
@@ -1813,7 +2135,8 @@ impl Engine {
         } else {
             any_prod && self.cfg.live_trading
         };
-        if self.control_authority.is_emergency_suspended()
+        if watchdog_block_reason.is_some()
+            || self.control_authority.is_emergency_suspended()
             || self.halted_unresolved
             || self.halted_unprotected
             || self.aegis_breaker_reason.is_some()
@@ -1842,7 +2165,10 @@ impl Engine {
         let corr_matrix = compute_correlation_matrix(&candles_by_sym, 24).ok();
 
         for cand in plan_out.report.selected {
-            // Revalidate suspension, halts, and monitored pilot state immediately before every candidate!
+            // Revalidate suspension, halts, watchdog liveness, and monitored pilot state immediately before every candidate!
+            let snap_ctrl = self.control_authority.snapshot();
+            let watchdog_dead_mid =
+                snap_ctrl.supervisor_pid.is_some() && !snap_ctrl.supervisor_alive;
             let active_now = self.control_authority.pilot.snapshot();
             let mid_batch_pilot_blocked = if let Some(ref grant) = active_now {
                 !grant.is_active_at(now_ms)
@@ -1851,7 +2177,8 @@ impl Engine {
             } else {
                 any_prod && self.cfg.live_trading
             };
-            if self.control_authority.is_emergency_suspended()
+            if watchdog_dead_mid
+                || self.control_authority.is_emergency_suspended()
                 || self.halted_unresolved
                 || self.halted_unprotected
                 || self.aegis_breaker_reason.is_some()
@@ -2103,6 +2430,15 @@ impl Engine {
                     }
                 });
 
+            let mut sym_exp_map = BTreeMap::new();
+            for sp in &sov_positions {
+                *sym_exp_map
+                    .entry(sp.symbol.trim().to_ascii_uppercase())
+                    .or_insert(Decimal::ZERO) += sp.notional_usd;
+            }
+            self.control_authority
+                .pilot
+                .update_position_exposure(sov_positions.len(), sym_exp_map);
             self.control_authority.pilot.update_runtime_context(
                 self.daily_pnl_usd,
                 self.session_pnl_usd,

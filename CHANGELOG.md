@@ -1,3 +1,19 @@
+## 2.1.0 — v2.1.0 | PROJECT TRUE AWAKENING — RESTRICTED MONITORED MAINNET PILOT (LOCKED QUALIFICATION BUILD)
+
+- **Supervised End-to-End Restricted Mainnet Pilot Workflow (`src/cockpit.rs`, `src/treasury_ui.rs`, `src/cli/mod.rs`, `src/bin/hydra-cockpit.rs`, `src/engine_worker.rs`):**
+  - Replaced hardcoded non-pilot observation-only worker launch with a dual-mode supervised architecture: clean default launches remain `OBSERVATION`, while owner-initiated pilot launches spawn a `WatchdogSupervisor`-supervised `--engine-worker --pilot-capable` process bound to `--supervisor-pid`, optional immutable `--strategy-config` artifact, OS-protected `TreasuryStore`, `SettlementStore`, and private `AccountStreamHandle`.
+  - Added full interactive Cockpit workflows for Strategy Artifact selection, in-app Historical OOS Qualification (`TrustStore` persistence), dynamic `DeploymentBinding`, owner-confirmed bounded Testnet functional qualification (`scrub_string` zeroization on drop/click), editable `MonitoredPilotLimits` (including `max_position_notional_usd` and `max_concurrent_positions`), verbatim consent validation, and CLI/IPC commands (`pilot-status`, `pilot-activate`, `pilot-renew`, `pilot-revoke`, `pilot-suspend`, `pilot-close-shutdown`).
+- **Mutual Watchdog Liveness, Failsafe Authority & Deadlock Fixes (`src/watchdog.rs`, `src/live_gate.rs`, `src/engine_ipc.rs`, `src/core/engine.rs`, `src/execution/mod.rs`):**
+  - Added cross-platform `is_process_alive(pid)` checks on Windows and Linux so both `WatchdogSupervisor` and the worker independently verify peer liveness and fail closed (revoking pilot entry authority on dead PID, expired heartbeat, restart-budget exhaustion, or unresolved settlement holds) while preserving risk-reducing close authority only where valid.
+  - Resolved `EngineIpcServer` mutex deadlock on `ActivateRestrictedPilot` by dropping `state`/`nonce` locks before `pilot_activator` execution and re-validating preconditions upon re-lock; bound activation requests to live `deployed_strategy_config_sha3` and `deployed_risk_policy_sha3` digests; fixed `ControlledCloseAndShutdown` venue zero-position verification.
+- **Deterministic FANG Planner Parity (`src/fang_engine.rs`, `tests/fang_parity.rs`):**
+  - Fixed non-causal lookback in `rsi_series` and added `tests/fang_parity.rs` proving exact decision, sizing, stop, target, and no-trade determinism across direct `FangUnifiedPlanner`, `Engine::unified_planning_step`, and `SynapsePipeline`.
+- **Strategy Laboratory v3 & Honest Qualification Verdict (`NO_QUALIFIED_STRATEGY`):**
+  - Executed a finite, pre-registered two-track research campaign on real Hyperliquid public `/info` datasets (`track_a` 5,000 4h BTC/ETH/SOL bars `2024-08-17T04:00:00Z..2026-11-28T08:00:00Z` with untouched holdout; `track_b` 4,998 1h XRP/DOGE/AVAX/LINK/SUI bars `2026-05-04T03:00:00Z..2026-11-28T08:00:00Z`).
+  - Best frozen Track A candidate (`nsga2-f5-s8-o6-sl379-tp451`, `-14.65%` holdout, `-1.71%` WF mean OOS) and Track B candidate (`slow_low_turnover_c`, `+10.62%` holdout, `+1.533` PF, but `-1.60%` WF mean OOS across folds) both failed single-pass `strategy-accept` (`rejected_keep_disabled`). `v2.1.0` remains **`LOCKED QUALIFICATION BUILD`** (`MODE: DORMANT`).
+- **Verification & Acceptance (`tests/true_awakening_e2e.rs`, CI & Standalone Drill):**
+  - Verified **557** passing Windows `desktop-wgpu` tests, **511** passing Windows headless tests, **511** passing WSL Ubuntu Linux headless tests (0 failed, plus repeat stress runs of `tests/true_awakening_e2e.rs`), `cargo check --locked --features desktop`, `cargo fmt --all -- --check`, clean modified-target `cargo clippy`, and an isolated temp-folder standalone `hydra-cockpit.exe` (`29,440,000` bytes) watchdog/fail-closed drill without sibling executables.
+
 ## 2.0.1 — v2.0.1 | THE AWAKENING — RESTRICTED MONITORED MAINNET PILOT (LOCKED QUALIFICATION BUILD)
 
 - **Linux CI Test Stability Fix (`src/account_stream.rs`):**

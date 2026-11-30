@@ -68,6 +68,26 @@ pub struct TreasuryWorkspace {
     testnet_probe_rx: Option<Receiver<Result<String, String>>>,
     testnet_probe_summary: Option<String>,
     testnet_probe_error: Option<String>,
+
+    // Strategy config selection & historical OOS qualification -> TrustStore.
+    strategy_config_path: String,
+    loaded_strategy_cfg: Option<(crate::fang_engine::UnifiedStrategyConfig, String)>,
+    strategy_config_error: Option<String>,
+    qualify_dataset_path: String,
+    qualify_rx: Option<Receiver<Result<String, String>>>,
+    qualify_summary: Option<String>,
+    qualify_error: Option<String>,
+
+    // Bounded owner-confirmed Hyperliquid Testnet functional proof (scrubbed immediately).
+    testnet_wallet_input: String,
+    testnet_key_input: String,
+    testnet_reveal_key: bool,
+    testnet_symbol_input: String,
+    testnet_notional_input: String,
+    testnet_confirm_checked: bool,
+    testnet_qualify_rx: Option<Receiver<Result<String, String>>>,
+    testnet_qualify_summary: Option<String>,
+    testnet_qualify_error: Option<String>,
 }
 
 impl Default for TreasuryWorkspace {
@@ -122,6 +142,22 @@ impl Default for TreasuryWorkspace {
             testnet_probe_rx: None,
             testnet_probe_summary: None,
             testnet_probe_error: None,
+            strategy_config_path: String::new(),
+            loaded_strategy_cfg: None,
+            strategy_config_error: None,
+            qualify_dataset_path: String::new(),
+            qualify_rx: None,
+            qualify_summary: None,
+            qualify_error: None,
+            testnet_wallet_input: String::new(),
+            testnet_key_input: String::new(),
+            testnet_reveal_key: false,
+            testnet_symbol_input: "BTC".into(),
+            testnet_notional_input: "12".into(),
+            testnet_confirm_checked: false,
+            testnet_qualify_rx: None,
+            testnet_qualify_summary: None,
+            testnet_qualify_error: None,
         }
     }
 }
@@ -129,6 +165,7 @@ impl Default for TreasuryWorkspace {
 impl Drop for TreasuryWorkspace {
     fn drop(&mut self) {
         scrub_string(&mut self.private_key_input);
+        scrub_string(&mut self.testnet_key_input);
     }
 }
 
@@ -171,6 +208,23 @@ impl TreasuryWorkspace {
     }
     pub fn verification(&self) -> Option<&HyperliquidVerification> {
         self.verification.as_ref()
+    }
+    pub fn selected_strategy_config_path(&self) -> Option<std::path::PathBuf> {
+        self.loaded_strategy_cfg.as_ref()?;
+        let p = self.strategy_config_path.trim();
+        (!p.is_empty()).then(|| std::path::PathBuf::from(p))
+    }
+    pub fn selected_strategy_config_sha3(&self) -> String {
+        if let Some((_, ref sha)) = self.loaded_strategy_cfg {
+            sha.clone()
+        } else {
+            crate::fang_engine::UnifiedStrategyConfig::default()
+                .config_sha3()
+                .unwrap_or_default()
+        }
+    }
+    pub fn is_using_default_strategy_config(&self) -> bool {
+        self.loaded_strategy_cfg.is_none()
     }
 
     pub fn readiness(&self, snapshot: Option<&TelemetrySnapshot>) -> ReadinessReport {
@@ -276,6 +330,49 @@ impl TreasuryWorkspace {
                 }
                 Err(err) => {
                     self.testnet_probe_error = Some(err);
+                }
+            }
+            ctx.request_repaint();
+        }
+        let q_recv = self.qualify_rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(res) => Some(res),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                "Historical OOS qualification worker ended unexpectedly.".into(),
+            )),
+        });
+        if let Some(res) = q_recv {
+            self.qualify_rx = None;
+            match res {
+                Ok(summary) => {
+                    self.qualify_summary = Some(summary);
+                    self.qualify_error = None;
+                }
+                Err(err) => {
+                    self.qualify_error = Some(err);
+                }
+            }
+            ctx.request_repaint();
+        }
+        let tnq_recv = self
+            .testnet_qualify_rx
+            .as_ref()
+            .and_then(|rx| match rx.try_recv() {
+                Ok(res) => Some(res),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                    "Testnet functional proof worker ended unexpectedly.".into(),
+                )),
+            });
+        if let Some(res) = tnq_recv {
+            self.testnet_qualify_rx = None;
+            match res {
+                Ok(summary) => {
+                    self.testnet_qualify_summary = Some(summary);
+                    self.testnet_qualify_error = None;
+                }
+                Err(err) => {
+                    self.testnet_qualify_error = Some(err);
                 }
             }
             ctx.request_repaint();
@@ -964,21 +1061,123 @@ impl TreasuryWorkspace {
         ui.add_space(8.0);
 
         // Unified Trusted Evidence & Restricted Mainnet Pilot readiness (exact same verdict as CLI `pilot-readiness`).
+        let active_cfg_sha = self.selected_strategy_config_sha3();
+        let using_default_cfg = self.is_using_default_strategy_config();
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let default_cfg_sha = crate::fang_engine::UnifiedStrategyConfig::default()
-            .config_sha3()
-            .unwrap_or_default();
-        let binding = crate::trusted_evidence::DeploymentBinding::current(&default_cfg_sha);
+        let binding = crate::trusted_evidence::DeploymentBinding::current(&active_cfg_sha);
         let trusted = crate::trusted_evidence::TrustStore::open_default()
             .map(|s| s.readiness(&binding, now_ms))
             .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
                 build_identity: binding.build_identity.clone(),
-                strategy_config_sha3: default_cfg_sha.clone(),
+                strategy_config_sha3: active_cfg_sha.clone(),
                 statuses: Vec::new(),
                 all_satisfied: false,
             });
         let pilot_ready =
             trusted.all_satisfied && self.is_wallet_configured() && !self.is_suspended();
+
+        egui::Frame::new()
+            .fill(SURFACE)
+            .stroke(Stroke::new(1.0, CYAN.gamma_multiply(0.45)))
+            .corner_radius(6)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("CERTIFIED STRATEGY ARTIFACT & HISTORICAL OOS QUALIFICATION")
+                        .monospace()
+                        .size(11.0)
+                        .strong()
+                        .color(CYAN),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Strategy Config JSON:").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.strategy_config_path)
+                            .hint_text("Path to immutable UnifiedStrategyConfig JSON")
+                            .desired_width(300.0),
+                    );
+                    if ui.button("Load Strategy Config").clicked() {
+                        let p_str = self.strategy_config_path.trim().to_string();
+                        if p_str.is_empty() {
+                            self.loaded_strategy_cfg = None;
+                            self.strategy_config_error =
+                                Some("Enter a strategy config JSON path (or click Use Default Config).".into());
+                        } else {
+                            match crate::fang_engine::UnifiedStrategyConfig::load_artifact(
+                                std::path::Path::new(&p_str),
+                            ) {
+                                Ok(cfg) => {
+                                    let sha = cfg.config_sha3().unwrap_or_default();
+                                    self.loaded_strategy_cfg = Some((cfg, sha));
+                                    self.strategy_config_error = None;
+                                }
+                                Err(e) => {
+                                    self.loaded_strategy_cfg = None;
+                                    self.strategy_config_error = Some(telemetry::redact_diagnostic(&format!("{e:#}")));
+                                }
+                            }
+                        }
+                    }
+                    if ui.button("Use Default Config").clicked() {
+                        self.loaded_strategy_cfg = None;
+                        self.strategy_config_error = None;
+                    }
+                });
+                ui.label(
+                    RichText::new(if using_default_cfg {
+                        format!(
+                            "Active Binding: Default UnifiedStrategyConfig · sha3={}…",
+                            &active_cfg_sha[..16.min(active_cfg_sha.len())]
+                        )
+                    } else {
+                        format!(
+                            "Active Binding: Immutable Artifact ({}) · sha3={}…",
+                            self.strategy_config_path.trim(),
+                            &active_cfg_sha[..16.min(active_cfg_sha.len())]
+                        )
+                    })
+                    .monospace()
+                    .small()
+                    .color(MUTED),
+                );
+                if let Some(ref err) = self.strategy_config_error {
+                    ui.colored_label(CRIMSON, err);
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("MultiMarket Dataset JSON:").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.qualify_dataset_path)
+                            .hint_text("Path to verified MultiMarketDataset JSON for purged OOS gate")
+                            .desired_width(300.0),
+                    );
+                    let q_busy = self.qualify_rx.is_some();
+                    let can_qual = !q_busy && !self.qualify_dataset_path.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            can_qual,
+                            egui::Button::new("Run Historical OOS Qualification -> TrustStore"),
+                        )
+                        .clicked()
+                    {
+                        self.start_historical_oos_qualify(ui.ctx());
+                    }
+                });
+                if self.qualify_rx.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Running historical OOS replay + purged walk-forward CV + bootstrap CI...");
+                    });
+                }
+                if let Some(ref ok_msg) = self.qualify_summary {
+                    ui.colored_label(EMERALD, ok_msg);
+                }
+                if let Some(ref err_msg) = self.qualify_error {
+                    ui.colored_label(GOLD, err_msg);
+                }
+            });
+        ui.add_space(8.0);
         egui::Frame::new()
             .fill(DEEP)
             .stroke(Stroke::new(
@@ -1128,16 +1327,236 @@ impl TreasuryWorkspace {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Bounded Testnet Functional Proof (owner-confirmed disposable wallet + faucet funds only):",
+                        "Bounded Testnet Functional Proof (owner-confirmed disposable wallet + faucet funds only; private key is never persisted or logged):",
                     )
                     .small()
                     .strong()
                     .color(GOLD),
                 );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Disposable Testnet Wallet:").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.testnet_wallet_input)
+                            .hint_text("0x...")
+                            .desired_width(280.0),
+                    );
+                    ui.label(RichText::new("Symbol:").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.testnet_symbol_input)
+                            .desired_width(56.0),
+                    );
+                    ui.label(RichText::new("Max Notional ($10-$50):").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.testnet_notional_input)
+                            .desired_width(56.0),
+                    );
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Disposable Testnet Private Key:").small().color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.testnet_key_input)
+                            .password(!self.testnet_reveal_key)
+                            .hint_text("Scrubbed from UI memory immediately on submit")
+                            .desired_width(290.0),
+                    );
+                    ui.checkbox(&mut self.testnet_reveal_key, "Reveal");
+                });
+                ui.checkbox(
+                    &mut self.testnet_confirm_checked,
+                    "I confirm this is a disposable Hyperliquid Testnet wallet with faucet funds only (never Mainnet)",
+                );
+                let tn_busy = self.testnet_qualify_rx.is_some();
+                let can_run_tn = !tn_busy
+                    && self.testnet_confirm_checked
+                    && !self.testnet_wallet_input.trim().is_empty()
+                    && !self.testnet_key_input.trim().is_empty();
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            can_run_tn,
+                            egui::Button::new("Run Bounded Testnet Functional Proof -> TrustStore"),
+                        )
+                        .clicked()
+                    {
+                        self.start_testnet_functional_qualify(ui.ctx());
+                    }
+                    if ui.button("Clear Testnet Key").clicked() {
+                        scrub_string(&mut self.testnet_key_input);
+                    }
+                });
+                if tn_busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Executing bounded Testnet scenario (entry -> native reduce_only stop -> replace -> restart reconciliation -> reduce_only close)...");
+                    });
+                }
+                if let Some(ref s) = self.testnet_qualify_summary {
+                    ui.colored_label(EMERALD, s);
+                }
+                if let Some(ref e) = self.testnet_qualify_error {
+                    ui.colored_label(CRIMSON, e);
+                }
+                ui.add_space(4.0);
                 ui.monospace(
-                    "hydra testnet-qualify --execute-confirmed --wallet 0xYOUR_DISPOSABLE_TESTNET --key-env HYDRA_TESTNET_KEY --out testnet_evidence.json",
+                    "CLI equivalent: hydra testnet-qualify --execute-confirmed --wallet 0xYOUR_DISPOSABLE_TESTNET --key-env HYDRA_TESTNET_KEY --out testnet_evidence.json",
                 );
             });
+    }
+
+    fn start_historical_oos_qualify(&mut self, ctx: &egui::Context) {
+        let ds_path = self.qualify_dataset_path.trim().to_string();
+        let fang_cfg = self
+            .loaded_strategy_cfg
+            .as_ref()
+            .map(|(c, _)| c.clone())
+            .unwrap_or_default();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.qualify_rx = Some(rx);
+        self.qualify_summary = None;
+        self.qualify_error = None;
+        std::thread::Builder::new()
+            .name("hydra-oos-qualify".into())
+            .spawn(move || {
+                let res = (|| -> anyhow::Result<String> {
+                    let ds = crate::research::read_json::<crate::oracle_research::MultiMarketDataset>(
+                        std::path::Path::new(&ds_path),
+                    )?;
+                    let tstore = crate::trusted_evidence::TrustStore::open_default()?;
+                    let (verdict, payload) = crate::qualification::evaluate_and_record_historical_oos(
+                        &ds,
+                        &fang_cfg,
+                        3,
+                        24,
+                        Some(&tstore),
+                    )?;
+                    let net = payload["portfolio"]["metrics"]["net_return_pct"]
+                        .as_f64()
+                        .unwrap_or(0.0);
+                    let trades = payload["portfolio"]["metrics"]["trades_count"]
+                        .as_u64()
+                        .unwrap_or(0);
+                    match verdict {
+                        crate::qualification::StrategyAcceptanceVerdict::EligibleForMonitoredPilot {
+                            summary,
+                        } => Ok(format!(
+                            "QUALIFIED in TrustStore (trades={trades}, net={net:+.2}%): {summary}"
+                        )),
+                        crate::qualification::StrategyAcceptanceVerdict::RejectedKeepDisabled {
+                            reasons,
+                        } => anyhow::bail!(
+                            "NO_QUALIFIED_STRATEGY (recorded failed=false in TrustStore; trades={trades}, net={net:+.2}%): {}",
+                            reasons.join("; ")
+                        ),
+                    }
+                })()
+                .map_err(|e| telemetry::redact_diagnostic(&format!("{e:#}")));
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            })
+            .ok();
+    }
+
+    fn start_testnet_functional_qualify(&mut self, ctx: &egui::Context) {
+        let wallet = self.testnet_wallet_input.trim().to_string();
+        let mut raw_key = std::mem::take(&mut self.testnet_key_input);
+        scrub_string(&mut self.testnet_key_input);
+        let symbol = self.testnet_symbol_input.trim().to_ascii_uppercase();
+        let notional: f64 = self.testnet_notional_input.trim().parse().unwrap_or(12.0);
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.testnet_qualify_rx = Some(rx);
+        self.testnet_qualify_summary = None;
+        self.testnet_qualify_error = None;
+        std::thread::Builder::new()
+            .name("hydra-testnet-qualify".into())
+            .spawn(move || {
+                let res = (|| -> anyhow::Result<String> {
+                    anyhow::ensure!(
+                        crate::live_gate::is_hyperliquid_testnet_url(
+                            crate::hyperliquid_wire::TESTNET_INFO
+                        ) && crate::live_gate::is_hyperliquid_testnet_url(
+                            crate::hyperliquid_wire::TESTNET_EXCHANGE
+                        ),
+                        "Testnet URL check failed closed"
+                    );
+                    let signer = crate::treasury::EngineSignerAuthority::from_disposable_sandbox_key(
+                        Some(&wallet),
+                        &raw_key,
+                    )?;
+                    let data_root = crate::paper_store::PaperStore::default_root()
+                        .unwrap_or_else(|_| std::env::temp_dir().join("hydra-tn-cfg"));
+                    let mut t_cfg = crate::config::AppConfig::load_research(
+                        "config/strategies.toml",
+                        None,
+                    )
+                    .or_else(|_| crate::config::AppConfig::from_embedded_defaults(&data_root))?;
+                    t_cfg.live_trading = true;
+                    t_cfg.hl_account_address = Some(signer.wallet_address().to_string());
+                    t_cfg.hl_private_key = Some(raw_key.clone());
+                    scrub_string(&mut raw_key);
+
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let report = rt.block_on(async {
+                        let adapter = std::sync::Arc::new(
+                            crate::adapters::hyperliquid::HyperliquidAdapter::new_testnet(&t_cfg)
+                                .await?,
+                        );
+                        if let Some(ref mut k) = t_cfg.hl_private_key {
+                            scrub_string(k);
+                        }
+                        drop(t_cfg);
+                        let work_dir = std::env::temp_dir()
+                            .join(format!("hydra-testnet-ui-{}", uuid::Uuid::new_v4()));
+                        let tstore = crate::trusted_evidence::TrustStore::open_default()?;
+                        let rep = crate::testnet_qualify::run_testnet_scenario(
+                            &crate::testnet_qualify::TestnetScenarioParams {
+                                account: signer.wallet_address().to_string(),
+                                signer: signer.signer_address().to_string(),
+                                symbol: symbol.clone(),
+                                requested_max_notional_usd: notional,
+                                trust_fingerprint: format!(
+                                    "hl-testnet-ui-{}-{}",
+                                    symbol,
+                                    chrono::Utc::now().timestamp()
+                                ),
+                            },
+                            adapter,
+                            &work_dir,
+                            &tstore,
+                            None,
+                        )
+                        .await;
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        rep
+                    })?;
+                    if report.scenario_passed {
+                        Ok(format!(
+                            "Testnet PASSED in TrustStore ({}): equity=${:.2}, entry={}, stop_readback={}, replace={}, restart_reconcile={}, close={}, residual_zero={}",
+                            report.symbol,
+                            report.equity_usd,
+                            report.entry_fill_verified,
+                            report.stop_readback_verified,
+                            report.stop_replace_verified,
+                            report.restart_reconciliation_verified,
+                            report.close_verified,
+                            report.zero_residual_exposure,
+                        ))
+                    } else {
+                        anyhow::bail!(
+                            "Testnet scenario failed ({}): {:?}",
+                            report.symbol,
+                            report.failure_reason
+                        );
+                    }
+                })()
+                .map_err(|e| telemetry::redact_diagnostic(&format!("{e:#}")));
+                let _ = tx.send(res);
+                ctx.request_repaint();
+            })
+            .ok();
     }
 
     fn start_testnet_probe(&mut self, ctx: &egui::Context) {

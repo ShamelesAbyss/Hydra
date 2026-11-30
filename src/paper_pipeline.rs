@@ -269,7 +269,7 @@ impl Default for SynapsePipelineConfig {
             stop_loss_pct: Decimal::new(2, 2),
             take_profit_pct: Decimal::new(4, 2),
             stale_market_max_age_ms: 60_000,
-            confidence_floor: 0.45,
+            confidence_floor: crate::fang_engine::DEFAULT_PLANNING_CONFIDENCE_FLOOR,
         }
     }
 }

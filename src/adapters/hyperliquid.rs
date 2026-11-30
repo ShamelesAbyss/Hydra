@@ -239,17 +239,7 @@ impl HyperliquidAdapter {
                 .open_engine_signer(crate::treasury::SigningAccessScope::EngineExclusive, false)?;
             Some(Arc::new(auth))
         } else {
-            crate::treasury::TreasuryStore::default_store()
-                .ok()
-                .and_then(|store| {
-                    store
-                        .open_engine_signer(
-                            crate::treasury::SigningAccessScope::EngineExclusive,
-                            false,
-                        )
-                        .ok()
-                })
-                .map(Arc::new)
+            None
         };
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -794,6 +784,10 @@ impl VenueAdapter for HyperliquidAdapter {
         let account = self.account_address.clone()?;
         let signer = self.signer.as_ref()?.signer_address().to_string();
         Some((account, signer))
+    }
+
+    fn account_stream_ws_url(&self) -> Option<String> {
+        Some(self.ws_url().to_string())
     }
 
     async fn fetch_account_fills(

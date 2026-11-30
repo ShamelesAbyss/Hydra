@@ -1080,6 +1080,37 @@ impl SettlementStore {
             Ok(out)
         })
     }
+
+    pub fn unresolved_pending_funding_count(&self) -> Result<usize> {
+        let eng = self.rebuild_engine()?;
+        Ok(eng.unresolved_pending_funding_count())
+    }
+
+    pub fn summary_totals(&self) -> Result<(usize, Decimal, Decimal)> {
+        let eng = self.rebuild_engine()?;
+        let fills_count = eng.fills_by_id.len();
+        let total_fees = eng
+            .fills_by_id
+            .values()
+            .filter_map(|f| {
+                f.fee
+                    .as_ref()
+                    .filter(|t| t.token == "USDC")
+                    .map(|t| t.amount)
+            })
+            .sum();
+        let total_funding = eng
+            .funding_by_id
+            .values()
+            .filter_map(|fp| {
+                fp.payment
+                    .as_ref()
+                    .filter(|t| t.token == "USDC")
+                    .map(|t| t.amount)
+            })
+            .sum();
+        Ok((fills_count, total_fees, total_funding))
+    }
 }
 
 /// Evaluates an offline settlement fixture (list of fills, funding, external cash flows & coverage windows).

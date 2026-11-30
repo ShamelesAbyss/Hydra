@@ -287,7 +287,7 @@ pub fn simulate_portfolio_with_bar_returns(
     }
     let symbols: Vec<String> = dataset.bars_by_symbol.keys().cloned().collect();
     let reg_cfg = RegimeInferenceConfig {
-        lookback_bars: fang_cfg.slow_ema.max(12),
+        lookback_bars: fang_cfg.regime_lookback_bars.clamp(4, 128),
         ..Default::default()
     };
 
@@ -571,7 +571,7 @@ pub fn simulate_portfolio_with_bar_returns(
                 total_remaining_notional: rem_tot,
                 per_symbol_remaining_notional: per_sym_rem,
                 occupied_symbols: occupied,
-                confidence_floor: 0.35,
+                confidence_floor: crate::fang_engine::DEFAULT_PLANNING_CONFIDENCE_FLOOR,
             };
             if let Ok(planned) =
                 FangUnifiedPlanner::evaluate_and_plan(&input, &budget, fang_cfg, None)

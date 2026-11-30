@@ -45,16 +45,32 @@ pub struct EngineControlDescriptor {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum EngineControlCommand {
     Heartbeat,
+    SupervisorHeartbeat {
+        supervisor_pid: u32,
+    },
     GetState,
     RequestModeTransition {
         target_mode: String,
         reason: String,
     },
     ValidatePolicy,
+    ActivateRestrictedPilot {
+        limits: crate::live_gate::MonitoredPilotLimits,
+        owner_consent_statement: String,
+        expected_strategy_config_sha3: String,
+        expected_risk_policy_sha3: String,
+    },
+    RevokePilot {
+        reason: String,
+    },
     EmergencySuspend {
         reason: String,
+    },
+    ControlledCloseAndShutdown {
+        confirmation: String,
     },
     AuditedBreakerRearm {
         operator_id: String,
@@ -103,6 +119,44 @@ pub struct EngineControlResponse {
     /// Human-readable reason new entries are currently blocked (empty when not blocked).
     #[serde(default)]
     pub entry_block_reason: String,
+    #[serde(default)]
+    pub supervisor_pid: Option<u32>,
+    #[serde(default)]
+    pub last_supervisor_heartbeat_ms: i64,
+    #[serde(default)]
+    pub supervisor_alive: bool,
+    #[serde(default)]
+    pub active_pilot_session_id: Option<String>,
+    #[serde(default)]
+    pub account_masked: String,
+    #[serde(default)]
+    pub pilot_session_remaining_secs: Option<i64>,
+    #[serde(default)]
+    pub pilot_lease_remaining_secs: Option<i64>,
+    #[serde(default)]
+    pub pilot_limits_summary: String,
+    #[serde(default)]
+    pub equity_usd: Option<String>,
+    #[serde(default)]
+    pub drawdown_pct: Option<String>,
+    #[serde(default)]
+    pub daily_pnl_usd: String,
+    #[serde(default)]
+    pub session_pnl_usd: String,
+    #[serde(default)]
+    pub settled_fills_count: usize,
+    #[serde(default)]
+    pub settled_fees_usd: String,
+    #[serde(default)]
+    pub settled_funding_usd: String,
+    #[serde(default)]
+    pub recovery_status: String,
+    #[serde(default)]
+    pub controlled_close_requested: bool,
+    #[serde(default)]
+    pub deployed_strategy_config_sha3: String,
+    #[serde(default)]
+    pub deployed_risk_policy_sha3: String,
 }
 
 #[derive(Debug, Clone)]
@@ -115,11 +169,29 @@ pub struct EngineAuthoritativeState {
     pub unresolved_intents: usize,
     pub protective_stops_verified: bool,
     pub shutdown_requested: bool,
+    pub controlled_close_requested: bool,
     pub last_supervision_renewed_ms: i64,
     pub active_pilot_session_id: Option<String>,
     pub engine_ticks: u64,
     pub last_tick_ms: i64,
     pub entry_block_reason: String,
+    pub supervisor_pid: Option<u32>,
+    pub last_supervisor_heartbeat_ms: i64,
+    pub supervisor_alive: bool,
+    pub account_masked: String,
+    pub pilot_session_remaining_secs: Option<i64>,
+    pub pilot_lease_remaining_secs: Option<i64>,
+    pub pilot_limits_summary: String,
+    pub equity_usd: Option<String>,
+    pub drawdown_pct: Option<String>,
+    pub daily_pnl_usd: String,
+    pub session_pnl_usd: String,
+    pub settled_fills_count: usize,
+    pub settled_fees_usd: String,
+    pub settled_funding_usd: String,
+    pub recovery_status: String,
+    pub deployed_strategy_config_sha3: String,
+    pub deployed_risk_policy_sha3: String,
 }
 
 impl EngineAuthoritativeState {
@@ -133,20 +205,54 @@ impl EngineAuthoritativeState {
             unresolved_intents: 0,
             protective_stops_verified: true,
             shutdown_requested: false,
+            controlled_close_requested: false,
             last_supervision_renewed_ms: 0,
             active_pilot_session_id: None,
             engine_ticks: 0,
             last_tick_ms: 0,
             entry_block_reason: String::new(),
+            supervisor_pid: None,
+            last_supervisor_heartbeat_ms: 0,
+            supervisor_alive: false,
+            account_masked: String::new(),
+            pilot_session_remaining_secs: None,
+            pilot_lease_remaining_secs: None,
+            pilot_limits_summary: String::new(),
+            equity_usd: None,
+            drawdown_pct: None,
+            daily_pnl_usd: "0".into(),
+            session_pnl_usd: "0".into(),
+            settled_fills_count: 0,
+            settled_fees_usd: "0".into(),
+            settled_funding_usd: "0".into(),
+            recovery_status: "idle".into(),
+            deployed_strategy_config_sha3: String::new(),
+            deployed_risk_policy_sha3: String::new(),
         }
     }
 
     pub fn is_maintenance_ready(&self) -> bool {
-        !matches!(self.mode.as_str(), "AWAKENED" | "GUARDIAN")
-            && self.open_positions == 0
+        !matches!(
+            self.mode.as_str(),
+            "AWAKENED" | "GUARDIAN" | "RESTRICTED_PILOT" | "CLOSING"
+        ) && self.open_positions == 0
             && self.unresolved_intents == 0
     }
 }
+
+pub type PilotActivationHandler = Arc<
+    dyn Fn(
+            &crate::live_gate::MonitoredPilotLimits,
+            &str,
+            &str,
+            &str,
+            i64,
+        ) -> Result<crate::live_gate::MonitoredPilotGrant>
+        + Send
+        + Sync,
+>;
+
+pub const CONTROLLED_CLOSE_CONFIRMATION: &str = "CONFIRM CONTROLLED CLOSE AND SHUTDOWN";
 
 /// Shared authoritative handle connecting the running `Engine` loop, persistent SQLite
 /// `Storage` metadata, and the authenticated `EngineIpcServer`.
@@ -157,6 +263,7 @@ pub struct EngineControlAuthority {
     pub storage: Option<crate::storage::Storage>,
     /// Shared restricted-pilot authority (renewal/revocation applied directly to the live grant).
     pub pilot: crate::live_gate::PilotAuthorityCell,
+    pilot_activator: Arc<Mutex<Option<PilotActivationHandler>>>,
 }
 
 impl EngineControlAuthority {
@@ -197,12 +304,54 @@ impl EngineControlAuthority {
                 }
             }
         }
+        let pilot = crate::live_gate::PilotAuthorityCell::new();
+        if st.emergency_suspended {
+            pilot.set_emergency_suspended(true);
+        }
         Self {
             state: Arc::new(Mutex::new(st)),
             stop_flag,
             storage,
-            pilot: crate::live_gate::PilotAuthorityCell::new(),
+            pilot,
+            pilot_activator: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_pilot_activator(&self, handler: PilotActivationHandler) {
+        *self.pilot_activator.lock().unwrap() = Some(handler);
+    }
+
+    pub fn configure_supervisor(&self, supervisor_pid: Option<u32>, started_ms: i64) {
+        let mut st = self.state.lock().unwrap();
+        st.supervisor_pid = supervisor_pid;
+        if let Some(pid) = supervisor_pid {
+            st.last_supervisor_heartbeat_ms = started_ms;
+            st.supervisor_alive = pid > 0 && crate::watchdog::is_process_alive(pid);
+            self.pilot
+                .set_supervisor_status(true, st.supervisor_alive, None);
+        } else {
+            st.supervisor_alive = false;
+            self.pilot.set_supervisor_status(false, false, None);
+        }
+    }
+
+    pub fn set_account_masked(&self, masked: impl Into<String>) {
+        self.state.lock().unwrap().account_masked = masked.into();
+    }
+
+    pub fn set_deployed_digests(
+        &self,
+        strat_sha3: impl Into<String>,
+        risk_sha3: impl Into<String>,
+    ) {
+        let s = strat_sha3.into();
+        let r = risk_sha3.into();
+        {
+            let mut st = self.state.lock().unwrap();
+            st.deployed_strategy_config_sha3 = s.clone();
+            st.deployed_risk_policy_sha3 = r.clone();
+        }
+        self.pilot.set_deployed_digests(s, r);
     }
 
     /// Records genuine engine loop progress for watchdog heartbeat probes.
@@ -248,12 +397,23 @@ impl EngineControlAuthority {
             return;
         };
         let st = self.state.lock().unwrap().clone();
+        // Fail-closed on restart: never persist RESTRICTED_PILOT or CLOSING as a restartable mode.
+        let persisted_mode = if st.emergency_suspended {
+            "SUSPENDED"
+        } else if matches!(
+            st.mode.as_str(),
+            "SUSPENDED" | "OBSERVATION" | "SIMULATION" | "DORMANT"
+        ) {
+            st.mode.as_str()
+        } else {
+            "OBSERVATION"
+        };
         let now = Utc::now().to_rfc3339();
         let _ = store.with_conn(|conn| -> Result<()> {
             conn.execute(
                 "INSERT INTO meta_kv(key,value,updated_at) VALUES('engine_mode',?1,?2)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                params![st.mode, now],
+                params![persisted_mode, now],
             )?;
             conn.execute(
                 "INSERT INTO meta_kv(key,value,updated_at) VALUES('engine_emergency_suspended',?1,?2)
@@ -398,6 +558,25 @@ fn fail_closed_error_response(
         last_tick_ms: 0,
         pilot_active: false,
         entry_block_reason: "engine IPC request failed closed".into(),
+        supervisor_pid: None,
+        last_supervisor_heartbeat_ms: 0,
+        supervisor_alive: false,
+        active_pilot_session_id: None,
+        account_masked: String::new(),
+        pilot_session_remaining_secs: None,
+        pilot_lease_remaining_secs: None,
+        pilot_limits_summary: String::new(),
+        equity_usd: None,
+        drawdown_pct: None,
+        daily_pnl_usd: "0".into(),
+        session_pnl_usd: "0".into(),
+        settled_fills_count: 0,
+        settled_fees_usd: "0".into(),
+        settled_funding_usd: "0".into(),
+        recovery_status: "unknown".into(),
+        controlled_close_requested: false,
+        deployed_strategy_config_sha3: String::new(),
+        deployed_risk_policy_sha3: String::new(),
     }
 }
 
@@ -427,6 +606,25 @@ pub fn handle_authenticated_request(
         last_tick_ms: st.last_tick_ms,
         pilot_active: st.active_pilot_session_id.is_some(),
         entry_block_reason: st.entry_block_reason.clone(),
+        supervisor_pid: st.supervisor_pid,
+        last_supervisor_heartbeat_ms: st.last_supervisor_heartbeat_ms,
+        supervisor_alive: st.supervisor_alive,
+        active_pilot_session_id: st.active_pilot_session_id.clone(),
+        account_masked: st.account_masked.clone(),
+        pilot_session_remaining_secs: st.pilot_session_remaining_secs,
+        pilot_lease_remaining_secs: st.pilot_lease_remaining_secs,
+        pilot_limits_summary: st.pilot_limits_summary.clone(),
+        equity_usd: st.equity_usd.clone(),
+        drawdown_pct: st.drawdown_pct.clone(),
+        daily_pnl_usd: st.daily_pnl_usd.clone(),
+        session_pnl_usd: st.session_pnl_usd.clone(),
+        settled_fills_count: st.settled_fills_count,
+        settled_fees_usd: st.settled_fees_usd.clone(),
+        settled_funding_usd: st.settled_funding_usd.clone(),
+        recovery_status: st.recovery_status.clone(),
+        controlled_close_requested: st.controlled_close_requested,
+        deployed_strategy_config_sha3: st.deployed_strategy_config_sha3.clone(),
+        deployed_risk_policy_sha3: st.deployed_risk_policy_sha3.clone(),
     };
 
     if !constant_time_eq(expected_token_hex.as_bytes(), req.token_hex.as_bytes()) {
@@ -458,6 +656,29 @@ pub fn handle_authenticated_request(
 
     match &req.command {
         EngineControlCommand::Heartbeat => mk_resp(true, "heartbeat ok".into(), state),
+        EngineControlCommand::SupervisorHeartbeat { supervisor_pid } => {
+            if *supervisor_pid == 0 {
+                return mk_resp(false, "Supervisor PID must be non-zero".into(), state);
+            }
+            let Some(expected_pid) = state.supervisor_pid else {
+                return mk_resp(
+                    false,
+                    "Worker was not launched under WatchdogSupervisor (--supervisor-pid missing)"
+                        .into(),
+                    state,
+                );
+            };
+            if expected_pid != *supervisor_pid {
+                return mk_resp(
+                    false,
+                    format!("Supervisor PID mismatch: got {supervisor_pid}, bound {expected_pid}"),
+                    state,
+                );
+            }
+            state.last_supervisor_heartbeat_ms = now_ms;
+            state.supervisor_alive = crate::watchdog::is_process_alive(*supervisor_pid);
+            mk_resp(true, "supervisor heartbeat recorded".into(), state)
+        }
         EngineControlCommand::GetState => mk_resp(true, "authoritative state".into(), state),
         EngineControlCommand::ValidatePolicy => mk_resp(
             true,
@@ -478,6 +699,14 @@ pub fn handle_authenticated_request(
                     format!(
                         "Mode '{norm}' refused: live execution blocked by PendingCertification ({reason})"
                     ),
+                    state,
+                );
+            }
+            if norm == "RESTRICTED_PILOT" {
+                return mk_resp(
+                    false,
+                    "Use ActivateRestrictedPilot with verified limits, strategy digest, and verbatim owner consent"
+                        .into(),
                     state,
                 );
             }
@@ -502,10 +731,108 @@ pub fn handle_authenticated_request(
                 )
             }
         }
+        EngineControlCommand::ActivateRestrictedPilot {
+            limits,
+            owner_consent_statement,
+            ..
+        } => {
+            if state.emergency_suspended {
+                return mk_resp(
+                    false,
+                    "Cannot activate restricted pilot while emergency suspension is active".into(),
+                    state,
+                );
+            }
+            if state.breaker_latched {
+                return mk_resp(
+                    false,
+                    "Cannot activate restricted pilot while AEGIS breaker is latched".into(),
+                    state,
+                );
+            }
+            if state.unresolved_intents > 0 {
+                return mk_resp(
+                    false,
+                    format!(
+                        "Cannot activate restricted pilot with {} unresolved intents",
+                        state.unresolved_intents
+                    ),
+                    state,
+                );
+            }
+            if !state.protective_stops_verified {
+                return mk_resp(
+                    false,
+                    "Cannot activate restricted pilot: protective stops not verified".into(),
+                    state,
+                );
+            }
+            if !state.supervisor_pid.is_some_and(|_| state.supervisor_alive) {
+                return mk_resp(
+                    false,
+                    "Cannot activate restricted pilot: active external WatchdogSupervisor required"
+                        .into(),
+                    state,
+                );
+            }
+            if let Err(e) = limits.validate() {
+                return mk_resp(false, format!("Invalid pilot limits: {e}"), state);
+            }
+            if owner_consent_statement.trim()
+                != crate::live_gate::restricted_pilot_consent_text(limits)
+            {
+                return mk_resp(
+                    false,
+                    "Owner consent statement does not match required verbatim disclosure".into(),
+                    state,
+                );
+            }
+            mk_resp(
+                true,
+                "Pilot activation preconditions verified; validating TrustStore".into(),
+                state,
+            )
+        }
+        EngineControlCommand::RevokePilot { reason } => {
+            state.active_pilot_session_id = None;
+            state.pilot_session_remaining_secs = None;
+            state.pilot_lease_remaining_secs = None;
+            state.pilot_limits_summary.clear();
+            if !state.emergency_suspended {
+                state.mode = "OBSERVATION".into();
+            }
+            mk_resp(true, format!("Pilot grant revoked: {reason}"), state)
+        }
         EngineControlCommand::EmergencySuspend { reason } => {
             state.emergency_suspended = true;
+            state.active_pilot_session_id = None;
+            state.pilot_session_remaining_secs = None;
+            state.pilot_lease_remaining_secs = None;
             state.mode = "SUSPENDED".into();
             mk_resp(true, format!("Emergency suspended: {reason}"), state)
+        }
+        EngineControlCommand::ControlledCloseAndShutdown { confirmation } => {
+            if confirmation.trim() != CONTROLLED_CLOSE_CONFIRMATION {
+                return mk_resp(
+                    false,
+                    format!(
+                        "ControlledCloseAndShutdown refused: confirmation must equal '{CONTROLLED_CLOSE_CONFIRMATION}'"
+                    ),
+                    state,
+                );
+            }
+            state.active_pilot_session_id = None;
+            state.pilot_session_remaining_secs = None;
+            state.pilot_lease_remaining_secs = None;
+            state.controlled_close_requested = true;
+            if !state.emergency_suspended {
+                state.mode = "CLOSING".into();
+            }
+            mk_resp(
+                true,
+                "Controlled reduce-only close & shutdown initiated".into(),
+                state,
+            )
         }
         EngineControlCommand::AuditedBreakerRearm {
             operator_id,
@@ -728,58 +1055,223 @@ impl EngineIpcServer {
                                                     &req,
                                                     now_ms,
                                                 );
-                                                // Authority effects are applied to the live grant itself so the
-                                                // acknowledgment reflects actual engine acceptance.
-                                                match &req.command {
-                                                    EngineControlCommand::RenewPilotSupervision { session_id } if r.ok => {
-                                                        match auth_c.pilot.renew(session_id, now_ms) {
-                                                            Ok(exp) => {
-                                                                r.message = format!(
-                                                                    "Operator supervision lease renewed on live grant (expires_at_ms={exp})"
+                                                let (need_persist, shut) = if let (
+                                                    true,
+                                                    EngineControlCommand::ActivateRestrictedPilot {
+                                                        limits,
+                                                        owner_consent_statement,
+                                                        expected_strategy_config_sha3,
+                                                        expected_risk_policy_sha3,
+                                                    },
+                                                ) = (r.ok, &req.command)
+                                                {
+                                                    let handler_opt = auth_c
+                                                        .pilot_activator
+                                                        .lock()
+                                                        .unwrap()
+                                                        .clone();
+                                                    drop(st);
+                                                    drop(ng);
+                                                    if let Some(handler) = handler_opt {
+                                                        match (handler)(
+                                                            limits,
+                                                            owner_consent_statement,
+                                                            expected_strategy_config_sha3,
+                                                            expected_risk_policy_sha3,
+                                                            now_ms,
+                                                        ) {
+                                                            Ok(grant) => {
+                                                                let mut st =
+                                                                    auth_c.state.lock().unwrap();
+                                                                let sup_ok = st.supervisor_pid.is_some_and(
+                                                                    |spid| {
+                                                                        st.supervisor_alive
+                                                                            && crate::watchdog::is_process_alive(spid)
+                                                                    },
                                                                 );
+                                                                if st.emergency_suspended
+                                                                    || st.breaker_latched
+                                                                    || st.unresolved_intents > 0
+                                                                    || !st.protective_stops_verified
+                                                                    || st.controlled_close_requested
+                                                                    || st.shutdown_requested
+                                                                    || !sup_ok
+                                                                {
+                                                                    r.ok = false;
+                                                                    r.pilot_active = false;
+                                                                    r.active_pilot_session_id =
+                                                                        None;
+                                                                    r.message = "Restricted pilot activation refused: engine state changed during verification (fail-closed)".into();
+                                                                } else {
+                                                                    let sid = grant
+                                                                        .session_id()
+                                                                        .to_string();
+                                                                    let masked = crate::treasury::mask_address(
+                                                                        grant.account_address(),
+                                                                    );
+                                                                    let lim = grant.limits();
+                                                                    let lim_sum = format!(
+                                                                        "cap=${} order=${} pos=${} agg=${} maxPos={} lev={}x dLoss=${} sLoss=${}",
+                                                                        lim.max_allocated_capital_usd.normalize(),
+                                                                        lim.max_order_notional_usd.normalize(),
+                                                                        lim.max_position_notional_usd.unwrap_or(lim.max_order_notional_usd).normalize(),
+                                                                        lim.max_aggregate_exposure_usd.normalize(),
+                                                                        lim.max_concurrent_positions,
+                                                                        lim.max_leverage.normalize(),
+                                                                        lim.max_daily_loss_usd.normalize(),
+                                                                        lim.max_session_loss_usd.normalize(),
+                                                                    );
+                                                                    st.active_pilot_session_id =
+                                                                        Some(sid.clone());
+                                                                    st.mode =
+                                                                        "RESTRICTED_PILOT".into();
+                                                                    st.account_masked =
+                                                                        masked.clone();
+                                                                    st.pilot_limits_summary =
+                                                                        lim_sum.clone();
+                                                                    st.entry_block_reason.clear();
+                                                                    st.pilot_session_remaining_secs =
+                                                                        Some(
+                                                                            grant
+                                                                                .session_expires_at_ms()
+                                                                                .saturating_sub(now_ms)
+                                                                                .max(0)
+                                                                                / 1_000,
+                                                                        );
+                                                                    st.pilot_lease_remaining_secs =
+                                                                        Some(
+                                                                            grant
+                                                                                .supervision_expires_at_ms()
+                                                                                .saturating_sub(now_ms)
+                                                                                .max(0)
+                                                                                / 1_000,
+                                                                        );
+                                                                    auth_c.pilot.attach(grant);
+                                                                    r.ok = true;
+                                                                    r.mode = st.mode.clone();
+                                                                    r.pilot_active = true;
+                                                                    r.active_pilot_session_id =
+                                                                        Some(sid.clone());
+                                                                    r.account_masked = masked;
+                                                                    r.pilot_limits_summary =
+                                                                        lim_sum;
+                                                                    r.entry_block_reason.clear();
+                                                                    r.pilot_session_remaining_secs =
+                                                                        st.pilot_session_remaining_secs;
+                                                                    r.pilot_lease_remaining_secs =
+                                                                        st.pilot_lease_remaining_secs;
+                                                                    r.message = format!(
+                                                                        "Restricted monitored mainnet pilot activated (session={sid})"
+                                                                    );
+                                                                }
+                                                                (false, st.shutdown_requested)
                                                             }
                                                             Err(e) => {
                                                                 r.ok = false;
-                                                                r.message = format!("Pilot supervision renewal rejected by engine: {e}");
+                                                                r.pilot_active = false;
+                                                                r.active_pilot_session_id = None;
+                                                                r.message = format!(
+                                                                    "Restricted pilot activation refused: {e:#}"
+                                                                );
+                                                                let st =
+                                                                    auth_c.state.lock().unwrap();
+                                                                (false, st.shutdown_requested)
                                                             }
                                                         }
-                                                    }
-                                                    EngineControlCommand::EmergencySuspend { .. } if r.ok => {
-                                                        auth_c.pilot.revoke("emergency suspension via authenticated IPC");
-                                                        st.active_pilot_session_id = None;
+                                                    } else {
+                                                        r.ok = false;
                                                         r.pilot_active = false;
+                                                        r.message = "ActivateRestrictedPilot refused: worker launched in non-pilot OBSERVATION mode (restart as pilot-capable supervised worker)".into();
+                                                        let st = auth_c.state.lock().unwrap();
+                                                        (false, st.shutdown_requested)
                                                     }
-                                                    EngineControlCommand::AuditedBreakerRearm {
-                                                        reset_equity_peak,
-                                                        ..
-                                                    } if r.ok => {
-                                                        if let Some(ref db) = auth_c.storage {
-                                                            let _ = db.with_conn(|c| {
-                                                                c.execute(
-                                                                    "DELETE FROM meta_kv WHERE key='aegis_breaker_latched_reason'",
-                                                                    [],
-                                                                )?;
-                                                                if *reset_equity_peak {
+                                                } else {
+                                                    // Authority effects are applied to the live grant itself so the
+                                                    // acknowledgment reflects actual engine acceptance.
+                                                    match &req.command {
+                                                        EngineControlCommand::SupervisorHeartbeat {
+                                                            ..
+                                                        } if r.ok => {
+                                                            auth_c.pilot.set_supervisor_status(
+                                                                true,
+                                                                st.supervisor_alive,
+                                                                None,
+                                                            );
+                                                        }
+                                                        EngineControlCommand::RevokePilot {
+                                                            reason,
+                                                        } if r.ok => {
+                                                            auth_c.pilot.revoke(reason);
+                                                            st.active_pilot_session_id = None;
+                                                            r.pilot_active = false;
+                                                            r.active_pilot_session_id = None;
+                                                        }
+                                                        EngineControlCommand::ControlledCloseAndShutdown {
+                                                            ..
+                                                        } if r.ok => {
+                                                            auth_c.pilot.revoke("controlled close and shutdown");
+                                                            st.active_pilot_session_id = None;
+                                                            r.pilot_active = false;
+                                                            r.active_pilot_session_id = None;
+                                                            r.controlled_close_requested = true;
+                                                        }
+                                                        EngineControlCommand::RenewPilotSupervision { session_id } if r.ok => {
+                                                            match auth_c.pilot.renew(session_id, now_ms) {
+                                                                Ok(exp) => {
+                                                                    st.pilot_lease_remaining_secs = Some(exp.saturating_sub(now_ms).max(0) / 1_000);
+                                                                    r.pilot_lease_remaining_secs = st.pilot_lease_remaining_secs;
+                                                                    r.message = format!(
+                                                                        "Operator supervision lease renewed on live grant (expires_at_ms={exp})"
+                                                                    );
+                                                                }
+                                                                Err(e) => {
+                                                                    r.ok = false;
+                                                                    r.message = format!("Pilot supervision renewal rejected by engine: {e}");
+                                                                }
+                                                            }
+                                                        }
+                                                        EngineControlCommand::EmergencySuspend { .. } if r.ok => {
+                                                            auth_c.pilot.set_emergency_suspended(true);
+                                                            auth_c.pilot.revoke("emergency suspension via authenticated IPC");
+                                                            st.active_pilot_session_id = None;
+                                                            r.pilot_active = false;
+                                                            r.active_pilot_session_id = None;
+                                                        }
+                                                        EngineControlCommand::AuditedBreakerRearm {
+                                                            reset_equity_peak,
+                                                            ..
+                                                        } if r.ok => {
+                                                            if let Some(ref db) = auth_c.storage {
+                                                                let _ = db.with_conn(|c| {
                                                                     c.execute(
-                                                                        "DELETE FROM meta_kv WHERE key='aegis_high_water_equity_usd'",
+                                                                        "DELETE FROM meta_kv WHERE key='aegis_breaker_latched_reason'",
                                                                         [],
                                                                     )?;
-                                                                }
-                                                                Ok::<(), rusqlite::Error>(())
-                                                            });
+                                                                    if *reset_equity_peak {
+                                                                        c.execute(
+                                                                            "DELETE FROM meta_kv WHERE key='aegis_high_water_equity_usd'",
+                                                                            [],
+                                                                        )?;
+                                                                    }
+                                                                    Ok::<(), rusqlite::Error>(())
+                                                                });
+                                                            }
                                                         }
+                                                        _ => {}
                                                     }
-                                                    _ => {}
-                                                }
-                                                let need_persist = matches!(
-                                                    req.command,
-                                                    EngineControlCommand::EmergencySuspend { .. }
-                                                        | EngineControlCommand::RequestModeTransition { .. }
-                                                        | EngineControlCommand::AuditedBreakerRearm { .. }
-                                                );
-                                                let shut = st.shutdown_requested;
-                                                drop(st);
-                                                drop(ng);
+                                                    let need_persist = matches!(
+                                                        req.command,
+                                                        EngineControlCommand::EmergencySuspend { .. }
+                                                            | EngineControlCommand::RequestModeTransition { .. }
+                                                            | EngineControlCommand::AuditedBreakerRearm { .. }
+                                                            | EngineControlCommand::RevokePilot { .. }
+                                                            | EngineControlCommand::ControlledCloseAndShutdown { .. }
+                                                    );
+                                                    let shut = st.shutdown_requested;
+                                                    drop(st);
+                                                    drop(ng);
+                                                    (need_persist, shut)
+                                                };
                                                 if need_persist {
                                                     auth_c.persist_state();
                                                 }

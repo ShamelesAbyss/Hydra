@@ -38,6 +38,11 @@ pub trait VenueAdapter: Send + Sync {
         None
     }
 
+    /// Private account WebSocket endpoint when this transport supplies a live/testnet stream.
+    fn account_stream_ws_url(&self) -> Option<String> {
+        None
+    }
+
     /// Authoritative exchange fills (venue/account scoped) in `[start_ms, end_ms]`.
     async fn fetch_account_fills(
         &self,

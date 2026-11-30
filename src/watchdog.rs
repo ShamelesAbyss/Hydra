@@ -973,6 +973,57 @@ fn query_free_disk_bytes(path: &Path) -> Option<u64> {
     Some(avail_kb.saturating_mul(1024))
 }
 
+/// Checks whether a host OS process with PID `pid` is currently alive.
+/// Used by the headless worker to independently detect watchdog death or disappearance.
+#[cfg(windows)]
+pub fn is_process_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut c_void;
+        fn GetExitCodeProcess(h_process: *mut c_void, lp_exit_code: *mut u32) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` returns null on failure
+    // or a valid handle that is closed unconditionally via `CloseHandle`.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        let _ = CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+}
+
+/// Checks whether a host OS process with PID `pid` is currently alive.
+#[cfg(not(windows))]
+pub fn is_process_alive(pid: u32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: `kill(pid, 0)` only checks existence/permissions without delivering a signal.
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,5 +1164,31 @@ mod tests {
 
         let snap = measure_host_resources(dir.path(), &db_path);
         assert!(snap.logical_cores >= 1);
+    }
+
+    #[test]
+    fn process_liveness_detects_current_and_exited_child_processes() {
+        assert!(!is_process_alive(0));
+        assert!(is_process_alive(std::process::id()));
+        let mut child = if cfg!(windows) {
+            Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        } else {
+            Command::new("sh")
+                .args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let pid = child.id();
+        let _ = child.wait().unwrap();
+        assert!(!is_process_alive(pid));
     }
 }

@@ -1,4 +1,4 @@
-//! Shared headless Engine Worker runner (`--engine-worker`, A08).
+//! Shared headless Engine Worker runner (`--engine-worker`, A08 / TRUE AWAKENING).
 //!
 //! Used by both `hydra-cockpit --engine-worker` (self-contained standalone Windows binary) and
 //! `hydra engine-worker` CLI supervision. Never opens a graphical window and never auto-resumes
@@ -11,8 +11,15 @@ use crate::core::{Candle, MarketSnapshot, OrderIntent, OrderResult, VenueKind};
 use crate::engine_ipc::{EngineControlAuthority, EngineIpcServer};
 use crate::execution_recovery::InstrumentOrderConstraints;
 use crate::fang_engine::UnifiedStrategyConfig;
+use crate::live_gate::{
+    authorize_restricted_mainnet_pilot, ExecutionChannel, LiveAuthorizationRequest,
+    MainnetPilotRequest,
+};
+use crate::settlement::SettlementStore;
 use crate::storage::Storage;
-use anyhow::Result;
+use crate::treasury::{mask_address, TreasuryStore};
+use crate::trusted_evidence::TrustStore;
+use anyhow::{anyhow, ensure, Context, Result};
 use chrono::{Duration as ChronoDuration, Utc};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
@@ -32,6 +39,17 @@ pub struct EngineWorkerConfig {
     pub strategy_config: Option<PathBuf>,
     /// Strictly non-production read-only fixture venue for offline watchdog/IPC drills.
     pub offline_fixture: bool,
+    /// When true, prepares the live production adapter/account scope & restricted-pilot IPC
+    /// activation hook (still boots into `OBSERVATION` with ZERO active live grants).
+    pub pilot_capable: bool,
+    /// External WatchdogSupervisor PID monitored independently by the worker loop.
+    pub supervisor_pid: Option<u32>,
+    /// Supervisor heartbeat timeout before the worker revokes active pilot entries.
+    pub supervisor_heartbeat_timeout_ms: i64,
+    /// Optional custom TrustStore root (defaults to OS user TrustStore when `None`).
+    pub trust_store_root: Option<PathBuf>,
+    /// Optional custom TreasuryStore root (defaults to OS user DPAPI vault when `None`).
+    pub treasury_root: Option<PathBuf>,
 }
 
 /// Non-production read-only observation venue (never places orders, no network).
@@ -111,17 +129,65 @@ pub async fn run_headless_engine_worker(
     worker_cfg: EngineWorkerConfig,
     stop: Arc<AtomicBool>,
 ) -> Result<u64> {
+    if worker_cfg.offline_fixture && worker_cfg.pilot_capable {
+        anyhow::bail!("pilot_capable cannot be combined with offline_fixture");
+    }
     std::fs::create_dir_all(&worker_cfg.root)?;
-    let storage = Storage::open(&worker_cfg.db_path)?;
-    storage.migrate()?;
+    let treasury_store = match worker_cfg.treasury_root.as_ref() {
+        Some(r) => TreasuryStore::new(r.clone()),
+        None => TreasuryStore::default_store()?,
+    };
 
     let mut cfg = AppConfig::load_research("config/strategies.toml", None)
         .or_else(|_| AppConfig::from_embedded_defaults(&worker_cfg.root))?;
-    // Fail-closed: headless worker starts in OBSERVATION with live_trading disabled.
-    cfg.live_trading = false;
     cfg.poll_interval_ms = worker_cfg.poll_interval_ms.clamp(200, 30_000);
     cfg.data_dir = worker_cfg.root.clone();
     cfg.db_path = worker_cfg.db_path.clone();
+
+    let venues: Vec<Box<dyn VenueAdapter>> = if worker_cfg.offline_fixture {
+        cfg.live_trading = false;
+        vec![Box::new(OfflineObservationVenue)]
+    } else if worker_cfg.pilot_capable {
+        let profile = treasury_store
+            .load_profile()?
+            .ok_or_else(|| anyhow!("Treasury wallet profile required for pilot-capable worker"))?;
+        let auth_req = LiveAuthorizationRequest {
+            channel: ExecutionChannel::ProductionEngine,
+            configured_live_trading: true,
+            cli_live_requested: true,
+            treasury_authorized: profile.wallet_authorized
+                && profile.risk_acknowledged
+                && treasury_store.has_protected_key()
+                && !profile.emergency_suspended,
+            emergency_suspended: profile.emergency_suspended,
+        };
+        crate::live_gate::require_live_runtime_construction(&auth_req)?;
+        cfg.live_trading = true;
+        cfg.hl_account_address = Some(profile.dedicated_wallet_address);
+        vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+    } else {
+        cfg.live_trading = false;
+        vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+    };
+
+    run_headless_engine_worker_with_venues(worker_cfg, cfg, venues, stop).await
+}
+
+/// Runs the authoritative headless engine worker over explicitly provided venues.
+/// Production binaries call `run_headless_engine_worker`; integration suites supply
+/// production-shaped controlled venues here without introducing any release test bypass.
+pub async fn run_headless_engine_worker_with_venues(
+    worker_cfg: EngineWorkerConfig,
+    mut cfg: AppConfig,
+    venues: Vec<Box<dyn VenueAdapter>>,
+    stop: Arc<AtomicBool>,
+) -> Result<u64> {
+    if worker_cfg.offline_fixture && worker_cfg.pilot_capable {
+        anyhow::bail!("pilot_capable cannot be combined with offline_fixture");
+    }
+    std::fs::create_dir_all(&worker_cfg.root)?;
+    let storage = Storage::open(&worker_cfg.db_path)?;
+    storage.migrate()?;
 
     let u_cfg = match worker_cfg.strategy_config.as_ref() {
         Some(p) => Some(UnifiedStrategyConfig::load_artifact(p)?),
@@ -136,37 +202,163 @@ pub async fn run_headless_engine_worker(
             st.mode = "OBSERVATION".into();
         }
     }
+    authority.configure_supervisor(worker_cfg.supervisor_pid, Utc::now().timestamp_millis());
+    if worker_cfg.pilot_capable {
+        let sup_alive = worker_cfg
+            .supervisor_pid
+            .is_some_and(|p| p > 0 && crate::watchdog::is_process_alive(p));
+        let sup_issue = (!sup_alive)
+            .then(|| "external WatchdogSupervisor required for pilot-capable worker".to_string());
+        authority
+            .pilot
+            .set_supervisor_status(true, sup_alive, sup_issue);
+    }
     authority.persist_state();
 
-    let mut ipc_server =
-        EngineIpcServer::start_with_authority(&worker_cfg.root, authority.clone())?;
-
-    let venues: Vec<Box<dyn VenueAdapter>> = if worker_cfg.offline_fixture {
-        vec![Box::new(OfflineObservationVenue)]
-    } else {
-        vec![crate::adapters::make_venue(VenueKind::Hyperliquid, &cfg).await?]
+    let treasury_store = match worker_cfg.treasury_root.as_ref() {
+        Some(r) => TreasuryStore::new(r.clone()),
+        None => TreasuryStore::default_store()?,
     };
+    let trust_store = match worker_cfg.trust_store_root.as_ref() {
+        Some(r) => TrustStore::at_root(r.clone()),
+        None => TrustStore::open_default()?,
+    };
+
+    let (account_scope, adapter_signer_scope) = if worker_cfg.pilot_capable {
+        let (acct, signer) = venues
+            .first()
+            .and_then(|v| v.account_identity())
+            .ok_or_else(|| {
+                anyhow!(
+                    "pilot-capable venue adapter missing authenticated (account, signer) identity"
+                )
+            })?;
+        authority.set_account_masked(mask_address(&acct));
+        cfg.hl_account_address = Some(acct.clone());
+        (acct, signer)
+    } else {
+        (
+            crate::ownership::configured_account(&cfg)?.unwrap_or_else(|| "local-engine".into()),
+            String::new(),
+        )
+    };
+    let settlement_store = SettlementStore::open(storage.clone(), &account_scope)?;
+
+    let account_stream = if worker_cfg.pilot_capable && !worker_cfg.offline_fixture {
+        venues.iter().find_map(|v| {
+            let (acct, _) = v.account_identity()?;
+            let ws_url = v.account_stream_ws_url()?;
+            crate::account_stream::spawn_account_stream(
+                crate::account_stream::AccountStreamConfig {
+                    ws_url,
+                    account: acct,
+                },
+            )
+            .ok()
+        })
+    } else {
+        None
+    };
+
     let symbols = if worker_cfg.symbols.is_empty() {
         vec!["BTC".to_string(), "ETH".to_string()]
     } else {
         worker_cfg.symbols.clone()
     };
 
-    let mut engine = Engine::new_with_venues(
+    let mut engine = Engine::new_with_venues_scoped(
         cfg,
         storage,
         venues,
         symbols,
-        false,
+        worker_cfg.pilot_capable,
         None,
-        Some(authority),
+        Some(authority.clone()),
         None,
         u_cfg,
-        None,
+        Some(settlement_store),
         BTreeMap::new(),
         false,
+        worker_cfg.treasury_root.as_deref(),
     )
     .await?;
+    engine.set_supervisor_heartbeat_timeout_ms(worker_cfg.supervisor_heartbeat_timeout_ms);
+    if let Some(stream) = account_stream {
+        engine.set_account_stream(stream);
+    }
+    let loaded_strategy_sha3 = engine.unified_strategy_config().config_sha3()?;
+    let loaded_risk_sha3 = engine.sovereign_risk_policy().policy_sha3()?;
+    authority.set_deployed_digests(loaded_strategy_sha3.clone(), loaded_risk_sha3.clone());
+
+    if worker_cfg.pilot_capable {
+        let adapter_account = account_scope.clone();
+        let adapter_signer = adapter_signer_scope;
+        let auth_for_cb = authority.clone();
+        let tstore_cb = trust_store.clone();
+        let treas_cb = treasury_store.clone();
+        let strat_sha_cb = loaded_strategy_sha3;
+        let risk_sha_cb = loaded_risk_sha3;
+        authority.set_pilot_activator(Arc::new(
+            move |limits, consent, expected_strat_sha3, expected_risk_sha3, now_ms| {
+                ensure!(
+                    expected_strat_sha3.trim() == strat_sha_cb,
+                    "strategy config digest mismatch (worker loaded '{}', request sent '{}')",
+                    strat_sha_cb,
+                    expected_strat_sha3
+                );
+                ensure!(
+                    expected_risk_sha3.trim() == risk_sha_cb,
+                    "risk policy digest mismatch (worker loaded '{}', request sent '{}')",
+                    risk_sha_cb,
+                    expected_risk_sha3
+                );
+                let snap = auth_for_cb.snapshot();
+                ensure!(
+                    !snap.emergency_suspended,
+                    "cannot activate pilot during emergency suspension"
+                );
+                ensure!(
+                    !snap.breaker_latched,
+                    "cannot activate pilot while AEGIS breaker is latched"
+                );
+                ensure!(
+                    snap.unresolved_intents == 0,
+                    "cannot activate pilot with {} unresolved intents",
+                    snap.unresolved_intents
+                );
+                ensure!(
+                    snap.protective_stops_verified,
+                    "cannot activate pilot without verified protective stops"
+                );
+                let spid = snap.supervisor_pid.ok_or_else(|| {
+                    anyhow!("cannot activate restricted mainnet pilot without active external WatchdogSupervisor (--supervisor-pid)")
+                })?;
+                ensure!(
+                    snap.supervisor_alive && crate::watchdog::is_process_alive(spid),
+                    "cannot activate pilot: watchdog supervisor pid={spid} is not alive"
+                );
+                let profile = treas_cb
+                    .load_profile()
+                    .context("load Treasury profile")?;
+                let key_present = treas_cb.has_protected_key();
+                authorize_restricted_mainnet_pilot(MainnetPilotRequest {
+                    trust_store: &tstore_cb,
+                    strategy_config_sha3: &strat_sha_cb,
+                    risk_policy_sha3: &risk_sha_cb,
+                    limits: limits.clone(),
+                    owner_consent_statement: consent,
+                    adapter_account: &adapter_account,
+                    engine_signer: &adapter_signer,
+                    treasury_profile: profile.as_ref(),
+                    treasury_key_present: key_present,
+                    emergency_suspended: snap.emergency_suspended,
+                    now_ms,
+                })
+            },
+        ));
+    }
+
+    let mut ipc_server = EngineIpcServer::start_with_authority(&worker_cfg.root, authority)?;
 
     let poll_ms = worker_cfg.poll_interval_ms.clamp(200, 30_000);
     let mut tick: u64 = 0;
@@ -176,6 +368,9 @@ pub async fn run_headless_engine_worker(
         }
         tick = tick.saturating_add(1);
         let _ = engine.step_once(tick).await;
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         if let Some(max_t) = worker_cfg.max_ticks {
             if tick >= max_t {
                 break;

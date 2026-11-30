@@ -342,6 +342,12 @@ pub enum Command {
         ws_url: Option<String>,
         #[arg(long)]
         info_url: Option<String>,
+        #[arg(long = "strategy-config")]
+        strategy_config: Option<PathBuf>,
+        #[arg(long)]
+        pilot_capable: bool,
+        #[arg(long, default_value_t = 30_000)]
+        watchdog_heartbeat_ms: i64,
         #[arg(long, hide = true)]
         engine_offline_fixture: bool,
     },
@@ -364,6 +370,12 @@ pub enum Command {
         strategy_config: Option<PathBuf>,
         #[arg(long)]
         offline_fixture: bool,
+        #[arg(long)]
+        pilot_capable: bool,
+        #[arg(long)]
+        supervisor_pid: Option<u32>,
+        #[arg(long, default_value_t = 30_000)]
+        supervisor_heartbeat_ms: i64,
     },
     /// Isolated owner-confirmed Hyperliquid Testnet functional qualification workflow (never mainnet keys).
     TestnetQualify {
@@ -392,6 +404,74 @@ pub enum Command {
         strategy_config: Option<std::path::PathBuf>,
         #[arg(long)]
         risk_policy_sha3: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query live authenticated engine & restricted pilot telemetry via IPC.
+    PilotStatus {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "main-engine")]
+        engine_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Activate a Restricted Monitored Mainnet Pilot session on an already-supervised pilot-capable worker.
+    PilotActivate {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "main-engine")]
+        engine_id: String,
+        #[arg(long)]
+        policy: PathBuf,
+        #[arg(long = "strategy-config")]
+        strategy_config: PathBuf,
+        #[arg(long)]
+        consent: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Renew operator supervision lease on the active pilot session via authenticated IPC.
+    PilotRenew {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "main-engine")]
+        engine_id: String,
+        #[arg(long)]
+        session_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke active restricted pilot grant immediately while returning worker to OBSERVATION.
+    PilotRevoke {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "main-engine")]
+        engine_id: String,
+        #[arg(long, default_value = "Owner revoked pilot session via CLI")]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Latch emergency suspension on the supervised worker (blocks new risk, preserves protective stops).
+    PilotSuspend {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "main-engine")]
+        engine_id: String,
+        #[arg(long, default_value = "Owner emergency suspend via CLI")]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Execute confirmed reduce-only close of open positions and clean engine shutdown.
+    PilotCloseShutdown {
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, default_value = "main-engine")]
+        engine_id: String,
+        #[arg(long)]
+        confirm: String,
         #[arg(long)]
         json: bool,
     },
@@ -720,11 +800,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         let exec = crate::oracle_research::ExecutionModelConfig::default();
         let portfolio = crate::oracle_research::simulate_portfolio(&ds, &fang_cfg, &exec)?;
         let fold_count = (*folds).max(1);
-        let span = ts.len() / fold_count;
-        let test_bars = (span / 3).max(exec.warmup_bars + exec.latency_bars + 2);
+        let min_test = exec.warmup_bars + exec.latency_bars + 2;
+        let test_bars = (ts.len() / (fold_count + 2)).max(min_test);
         let train_bars = ts
             .len()
-            .saturating_sub(test_bars + *embargo_bars)
+            .saturating_sub(fold_count * test_bars + *embargo_bars)
             .max(exec.warmup_bars + 2);
         let wf = if ts.len() >= train_bars + *embargo_bars + test_bars {
             Some(crate::oracle_research::walk_forward_purged_cv(
@@ -1001,6 +1081,9 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         max_ticks,
         strategy_config,
         offline_fixture,
+        pilot_capable,
+        supervisor_pid,
+        supervisor_heartbeat_ms,
     } = &cli.cmd
     {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1022,6 +1105,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             max_ticks: *max_ticks,
             strategy_config: strategy_config.clone(),
             offline_fixture: *offline_fixture,
+            pilot_capable: *pilot_capable,
+            supervisor_pid: *supervisor_pid,
+            supervisor_heartbeat_timeout_ms: (*supervisor_heartbeat_ms).max(1_000),
+            trust_store_root: None,
+            treasury_root: None,
         };
         crate::engine_worker::run_headless_engine_worker(cfg, stop).await?;
         return Ok(());
@@ -1038,6 +1126,9 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         max_ticks,
         ws_url,
         info_url,
+        strategy_config,
+        pilot_capable,
+        watchdog_heartbeat_ms,
         engine_offline_fixture,
     } = &cli.cmd
     {
@@ -1046,12 +1137,15 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             None => crate::paper_store::PaperStore::default_root()?,
         };
         let exe = std::env::current_exe().context("locate hydra executable")?;
-        let mut sup = crate::watchdog::WatchdogSupervisor::acquire(
-            &wd_root,
-            crate::watchdog::WatchdogPolicy::default(),
-        )?;
+        let policy = crate::watchdog::WatchdogPolicy {
+            heartbeat_timeout_ms: (*watchdog_heartbeat_ms).max(1_000),
+            ..Default::default()
+        };
+        let mut sup = crate::watchdog::WatchdogSupervisor::acquire(&wd_root, policy)?;
         let summary = if target.eq_ignore_ascii_case("engine") {
             let db_path = db.clone().unwrap_or_else(|| wd_root.join("engine.db"));
+            let sup_pid = std::process::id();
+            let hb_ms_str = (*watchdog_heartbeat_ms).max(1_000).to_string();
             let mut owned: Vec<String> = vec![
                 "--no-banner".into(),
                 "engine-worker".into(),
@@ -1065,10 +1159,21 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 symbols.clone(),
                 "--poll-ms".into(),
                 ((*interval_s).clamp(1, 30) * 1000).to_string(),
+                "--supervisor-pid".into(),
+                sup_pid.to_string(),
+                "--supervisor-heartbeat-ms".into(),
+                hb_ms_str,
             ];
             if let Some(m) = max_ticks {
                 owned.push("--max-ticks".into());
                 owned.push(m.to_string());
+            }
+            if let Some(ref sc) = strategy_config {
+                owned.push("--strategy-config".into());
+                owned.push(sc.display().to_string());
+            }
+            if *pilot_capable {
+                owned.push("--pilot-capable".into());
             }
             if *engine_offline_fixture {
                 owned.push("--offline-fixture".into());
@@ -1090,16 +1195,15 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                         &root_probe,
                         &eid_probe,
                         n,
-                        crate::engine_ipc::EngineControlCommand::Heartbeat,
+                        crate::engine_ipc::EngineControlCommand::SupervisorHeartbeat {
+                            supervisor_pid: sup_pid,
+                        },
                     ) {
                         Ok(resp) => crate::watchdog::WorkerHealthProbe {
                             alive_heartbeat_ms: (resp.last_tick_ms > 0)
                                 .then_some(resp.last_tick_ms),
                             progress_counter: resp.engine_ticks,
-                            healthy: resp.ok
-                                && resp.pid == pid
-                                && !resp.breaker_latched
-                                && !resp.emergency_suspended,
+                            healthy: resp.ok && resp.pid == pid,
                             detail: format!(
                                 "pid={} mode={} ticks={} pilot={} block={}",
                                 resp.pid,
@@ -1421,6 +1525,208 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
+    if let Command::PilotStatus {
+        root,
+        engine_id,
+        json,
+    } = &cli.cmd
+    {
+        let ipc_root = match root {
+            Some(r) => r.clone(),
+            None => crate::paper_store::PaperStore::default_root()?,
+        };
+        let resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::GetState,
+        )?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            println!(
+                "ENGINE [{}] pid={} mode={} pilot_active={} account={} ticks={} open_pos={} unresolved={} stops_ok={} supervisor_alive={}",
+                resp.engine_id,
+                resp.pid,
+                resp.mode,
+                resp.pilot_active,
+                if resp.account_masked.is_empty() { "n/a" } else { &resp.account_masked },
+                resp.engine_ticks,
+                resp.open_positions,
+                resp.unresolved_intents,
+                resp.protective_stops_verified,
+                resp.supervisor_alive,
+            );
+            if !resp.entry_block_reason.is_empty() {
+                println!("  entry_block_reason: {}", resp.entry_block_reason);
+            }
+        }
+        return Ok(());
+    }
+    if let Command::PilotActivate {
+        root,
+        engine_id,
+        policy,
+        strategy_config,
+        consent,
+        json,
+    } = &cli.cmd
+    {
+        let ipc_root = match root {
+            Some(r) => r.clone(),
+            None => crate::paper_store::PaperStore::default_root()?,
+        };
+        let limits = crate::research::read_json::<crate::live_gate::MonitoredPilotLimits>(policy)?;
+        let fang_cfg = crate::fang_engine::UnifiedStrategyConfig::load_artifact(strategy_config)?;
+        let config_sha3 = fang_cfg.config_sha3()?;
+        let state_resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::GetState,
+        )?;
+        let risk_sha3 = if state_resp.deployed_risk_policy_sha3.trim().is_empty() {
+            crate::aegis_sovereign::SovereignRiskPolicy::default().policy_sha3()?
+        } else {
+            state_resp.deployed_risk_policy_sha3
+        };
+        let resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::ActivateRestrictedPilot {
+                limits,
+                owner_consent_statement: consent.clone(),
+                expected_strategy_config_sha3: config_sha3,
+                expected_risk_policy_sha3: risk_sha3,
+            },
+        )?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            println!(
+                "PilotActivate: ok={} mode={} pilot_active={} session={:?} :: {}",
+                resp.ok, resp.mode, resp.pilot_active, resp.active_pilot_session_id, resp.message
+            );
+        }
+        anyhow::ensure!(resp.ok, "{}", resp.message);
+        return Ok(());
+    }
+    if let Command::PilotRenew {
+        root,
+        engine_id,
+        session_id,
+        json,
+    } = &cli.cmd
+    {
+        let ipc_root = match root {
+            Some(r) => r.clone(),
+            None => crate::paper_store::PaperStore::default_root()?,
+        };
+        let resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::RenewPilotSupervision {
+                session_id: session_id.clone(),
+            },
+        )?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            println!("PilotRenew: ok={} :: {}", resp.ok, resp.message);
+        }
+        anyhow::ensure!(resp.ok, "{}", resp.message);
+        return Ok(());
+    }
+    if let Command::PilotRevoke {
+        root,
+        engine_id,
+        reason,
+        json,
+    } = &cli.cmd
+    {
+        let ipc_root = match root {
+            Some(r) => r.clone(),
+            None => crate::paper_store::PaperStore::default_root()?,
+        };
+        let resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::RevokePilot {
+                reason: reason.clone(),
+            },
+        )?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            println!(
+                "PilotRevoke: ok={} mode={} :: {}",
+                resp.ok, resp.mode, resp.message
+            );
+        }
+        return Ok(());
+    }
+    if let Command::PilotSuspend {
+        root,
+        engine_id,
+        reason,
+        json,
+    } = &cli.cmd
+    {
+        let ipc_root = match root {
+            Some(r) => r.clone(),
+            None => crate::paper_store::PaperStore::default_root()?,
+        };
+        let resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::EmergencySuspend {
+                reason: reason.clone(),
+            },
+        )?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            println!(
+                "PilotSuspend: ok={} mode={} :: {}",
+                resp.ok, resp.mode, resp.message
+            );
+        }
+        return Ok(());
+    }
+    if let Command::PilotCloseShutdown {
+        root,
+        engine_id,
+        confirm,
+        json,
+    } = &cli.cmd
+    {
+        let ipc_root = match root {
+            Some(r) => r.clone(),
+            None => crate::paper_store::PaperStore::default_root()?,
+        };
+        let resp = crate::engine_ipc::EngineIpcClient::send_command(
+            &ipc_root,
+            engine_id,
+            crate::engine_ipc::EngineIpcClient::next_nonce(),
+            crate::engine_ipc::EngineControlCommand::ControlledCloseAndShutdown {
+                confirmation: confirm.clone(),
+            },
+        )?;
+        if *json {
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        } else {
+            println!(
+                "PilotCloseShutdown: ok={} mode={} :: {}",
+                resp.ok, resp.mode, resp.message
+            );
+        }
+        anyhow::ensure!(resp.ok, "{}", resp.message);
+        return Ok(());
+    }
     if let Command::BindHistory {
         db,
         account,
@@ -1735,7 +2041,13 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         | Command::WatchdogSupervise { .. }
         | Command::EngineWorker { .. }
         | Command::TestnetQualify { .. }
-        | Command::PilotReadiness { .. } => {
+        | Command::PilotReadiness { .. }
+        | Command::PilotStatus { .. }
+        | Command::PilotActivate { .. }
+        | Command::PilotRenew { .. }
+        | Command::PilotRevoke { .. }
+        | Command::PilotSuspend { .. }
+        | Command::PilotCloseShutdown { .. } => {
             unreachable!("handled above")
         }
     }

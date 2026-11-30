@@ -98,6 +98,12 @@ struct Options {
     /// Strictly non-production offline observation fixture mode for `--engine-worker`.
     #[arg(long, hide = true)]
     engine_offline_fixture: bool,
+    /// Enable supervised Restricted Monitored Mainnet Pilot IPC capability (still starts in OBSERVATION).
+    #[arg(long, hide = true)]
+    pilot_capable: bool,
+    /// External WatchdogSupervisor PID monitored independently by `--engine-worker`.
+    #[arg(long, hide = true)]
+    supervisor_pid: Option<u32>,
 }
 
 fn run_headless_engine_worker(options: &Options) -> anyhow::Result<()> {
@@ -129,6 +135,11 @@ fn run_headless_engine_worker(options: &Options) -> anyhow::Result<()> {
         max_ticks: options.max_ticks,
         strategy_config: options.strategy_config.clone(),
         offline_fixture: options.engine_offline_fixture,
+        pilot_capable: options.pilot_capable,
+        supervisor_pid: options.supervisor_pid,
+        supervisor_heartbeat_timeout_ms: options.watchdog_heartbeat_ms.max(1_000),
+        trust_store_root: None,
+        treasury_root: None,
     };
     let _ticks = rt.block_on(hydra::engine_worker::run_headless_engine_worker(cfg, stop))?;
     Ok(())
@@ -164,6 +175,8 @@ fn run_headless_watchdog_supervisor(options: &Options) -> anyhow::Result<()> {
             .strategy_config
             .as_ref()
             .map(|p| p.display().to_string());
+        let sup_pid = std::process::id();
+        let hb_timeout_str = options.watchdog_heartbeat_ms.max(1_000).to_string();
         let mut owned_args: Vec<String> = vec![
             "--engine-worker".into(),
             "--root".into(),
@@ -176,6 +189,10 @@ fn run_headless_watchdog_supervisor(options: &Options) -> anyhow::Result<()> {
             options.symbols.clone(),
             "--engine-poll-ms".into(),
             poll_str,
+            "--supervisor-pid".into(),
+            sup_pid.to_string(),
+            "--watchdog-heartbeat-ms".into(),
+            hb_timeout_str,
         ];
         if let Some(ref m) = max_ticks_str {
             owned_args.push("--max-ticks".into());
@@ -184,6 +201,9 @@ fn run_headless_watchdog_supervisor(options: &Options) -> anyhow::Result<()> {
         if let Some(ref s) = sc_str {
             owned_args.push("--strategy-config".into());
             owned_args.push(s.clone());
+        }
+        if options.pilot_capable {
+            owned_args.push("--pilot-capable".into());
         }
         if options.engine_offline_fixture {
             owned_args.push("--engine-offline-fixture".into());
@@ -203,15 +223,14 @@ fn run_headless_watchdog_supervisor(options: &Options) -> anyhow::Result<()> {
                 &root_probe,
                 &eid_probe,
                 hydra::engine_ipc::EngineIpcClient::next_nonce(),
-                hydra::engine_ipc::EngineControlCommand::Heartbeat,
+                hydra::engine_ipc::EngineControlCommand::SupervisorHeartbeat {
+                    supervisor_pid: sup_pid,
+                },
             ) {
                 Ok(resp) => hydra::watchdog::WorkerHealthProbe {
                     alive_heartbeat_ms: (resp.last_tick_ms > 0).then_some(resp.last_tick_ms),
                     progress_counter: resp.engine_ticks,
-                    healthy: resp.ok
-                        && resp.pid == pid
-                        && !resp.breaker_latched
-                        && !resp.emergency_suspended,
+                    healthy: resp.ok && resp.pid == pid,
                     detail: format!(
                         "pid={} mode={} ticks={} pilot={} block={}",
                         resp.pid,

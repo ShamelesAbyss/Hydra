@@ -268,6 +268,21 @@ pub struct Cockpit {
     engine_ipc_nonce: u64,
     engine_pilot_session_input: String,
     last_engine_ipc_poll: Option<Instant>,
+    pilot_max_capital_usd: String,
+    pilot_max_order_usd: String,
+    pilot_max_pos_usd: String,
+    pilot_max_agg_usd: String,
+    pilot_max_positions: usize,
+    pilot_max_leverage: String,
+    pilot_max_daily_loss_usd: String,
+    pilot_max_session_loss_usd: String,
+    pilot_max_drawdown_ratio: String,
+    pilot_duration_mins: u64,
+    pilot_lease_mins: u64,
+    pilot_symbols_csv: String,
+    pilot_strategy_id_input: String,
+    pilot_consent_input: String,
+    pilot_close_confirm_input: String,
 
     treasury: crate::treasury_ui::TreasuryWorkspace,
     evolution: crate::evolution_ui::EvolutionWorkspace,
@@ -429,6 +444,21 @@ impl Cockpit {
             engine_ipc_nonce: 1,
             engine_pilot_session_input: String::new(),
             last_engine_ipc_poll: None,
+            pilot_max_capital_usd: "100".into(),
+            pilot_max_order_usd: "25".into(),
+            pilot_max_pos_usd: "25".into(),
+            pilot_max_agg_usd: "50".into(),
+            pilot_max_positions: 1,
+            pilot_max_leverage: "1".into(),
+            pilot_max_daily_loss_usd: "10".into(),
+            pilot_max_session_loss_usd: "10".into(),
+            pilot_max_drawdown_ratio: "0.10".into(),
+            pilot_duration_mins: 60,
+            pilot_lease_mins: 15,
+            pilot_symbols_csv: "BTC,ETH".into(),
+            pilot_strategy_id_input: "adaptive_ema_anchor".into(),
+            pilot_consent_input: String::new(),
+            pilot_close_confirm_input: String::new(),
 
             treasury: crate::treasury_ui::TreasuryWorkspace::default(),
             evolution: crate::evolution_ui::EvolutionWorkspace::default(),
@@ -1177,6 +1207,11 @@ impl Cockpit {
                     "[IPC ok={}] mode={} susp={} :: {}",
                     resp.ok, resp.mode, resp.emergency_suspended, resp.message
                 ));
+                if let Some(ref sid) = resp.active_pilot_session_id {
+                    self.engine_pilot_session_input = sid.clone();
+                } else if !resp.pilot_active {
+                    self.engine_pilot_session_input.clear();
+                }
                 self.engine_ipc_state = Some(resp);
             }
             Err(e) => {
@@ -1185,7 +1220,7 @@ impl Cockpit {
         }
     }
 
-    fn spawn_supervised_engine_worker(&mut self) {
+    fn spawn_supervised_engine_worker(&mut self, pilot_capable: bool) {
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
@@ -1218,8 +1253,18 @@ impl Cockpit {
             .arg("--db")
             .arg(&db_path)
             .arg("--engine-id")
-            .arg(&self.engine_ipc_id)
-            .stdin(std::process::Stdio::null())
+            .arg(&self.engine_ipc_id);
+        let syms = self.pilot_symbols_csv.trim();
+        if !syms.is_empty() {
+            cmd.arg("--symbols").arg(syms);
+        }
+        if let Some(cfg_path) = self.treasury.selected_strategy_config_path() {
+            cmd.arg("--strategy-config").arg(cfg_path);
+        }
+        if pilot_capable {
+            cmd.arg("--pilot-capable");
+        }
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         #[cfg(windows)]
@@ -1232,14 +1277,66 @@ impl Cockpit {
         match cmd.spawn() {
             Ok(child) => {
                 self.engine_ipc_notice = Some(format!(
-                    "Started supervised headless engine worker (watchdog pid={}, mode=OBSERVATION)",
-                    child.id()
+                    "Started supervised headless engine worker (watchdog pid={}, mode=OBSERVATION, pilot_capable={})",
+                    child.id(),
+                    pilot_capable
                 ));
             }
             Err(e) => {
                 self.engine_ipc_notice = Some(format!("Spawn engine worker failed: {e}"));
             }
         }
+    }
+
+    fn build_owner_pilot_limits(&self) -> Result<crate::live_gate::MonitoredPilotLimits, String> {
+        use std::str::FromStr;
+        let dec = |label: &str, s: &str| {
+            rust_decimal::Decimal::from_str(s.trim())
+                .map_err(|_| format!("Invalid decimal for {label}: '{s}'"))
+        };
+        let wallet_address = self
+            .treasury
+            .profile()
+            .map(|p| p.dedicated_wallet_address.clone())
+            .unwrap_or_default();
+        let allowed_instruments: std::collections::BTreeSet<String> = self
+            .pilot_symbols_csv
+            .split(',')
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let max_allocated_capital_usd = dec("max capital USD", &self.pilot_max_capital_usd)?;
+        let max_order_notional_usd = dec("max order USD", &self.pilot_max_order_usd)?;
+        let max_position_notional_usd = Some(dec("max position USD", &self.pilot_max_pos_usd)?);
+        let max_aggregate_exposure_usd = dec("max exposure USD", &self.pilot_max_agg_usd)?;
+        let max_leverage = dec("max leverage", &self.pilot_max_leverage)?;
+        let max_daily_loss_usd = dec("max daily loss USD", &self.pilot_max_daily_loss_usd)?;
+        let max_session_loss_usd = dec("max session loss USD", &self.pilot_max_session_loss_usd)?;
+        let max_drawdown_ratio = dec("max drawdown ratio", &self.pilot_max_drawdown_ratio)?;
+        let limits = crate::live_gate::MonitoredPilotLimits {
+            wallet_address,
+            allowed_instruments,
+            qualified_strategy_id: self.pilot_strategy_id_input.trim().to_string(),
+            strategy_registry_version: crate::fang_engine::REGISTRY_VERSION.to_string(),
+            max_allocated_capital_usd,
+            max_order_notional_usd,
+            max_position_notional_usd,
+            max_aggregate_exposure_usd,
+            max_concurrent_positions: self.pilot_max_positions.max(1),
+            max_leverage,
+            max_daily_loss_usd,
+            max_session_loss_usd,
+            max_drawdown_ratio,
+            permitted_order_types: std::collections::BTreeSet::from([
+                crate::live_gate::PilotOrderType::LimitPostOnly,
+                crate::live_gate::PilotOrderType::LimitIoc,
+                crate::live_gate::PilotOrderType::NativeReduceOnlyStop,
+            ]),
+            pilot_session_duration_secs: self.pilot_duration_mins.clamp(5, 240) * 60,
+            operator_supervision_lease_secs: self.pilot_lease_mins.clamp(2, 60) * 60,
+        };
+        limits.validate().map_err(|e| format!("{e:#}"))?;
+        Ok(limits)
     }
 
     fn engine_ipc_panel(&mut self, ui: &mut egui::Ui) {
@@ -1275,6 +1372,50 @@ impl Cockpit {
                 }
             });
             if let Some(ref st) = self.engine_ipc_state {
+                if let Some(ref sid) = st.active_pilot_session_id {
+                    if self.engine_pilot_session_input.trim().is_empty() {
+                        self.engine_pilot_session_input = sid.clone();
+                    }
+                }
+                let sup_str = match st.supervisor_pid {
+                    Some(spid) => format!(
+                        "Watchdog PID {spid} ({})",
+                        if st.supervisor_alive { "ALIVE" } else { "LOST" }
+                    ),
+                    None => "Unsupervised".into(),
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Account: {} · {} · Equity: {} · DD: {}% · Daily/Session PnL: ${} / ${} · Settled fills/fees/funding: {} / ${} / ${} · Recovery: {}",
+                        if st.account_masked.is_empty() { "unbound" } else { &st.account_masked },
+                        sup_str,
+                        st.equity_usd.as_deref().unwrap_or("n/a"),
+                        st.drawdown_pct.as_deref().unwrap_or("n/a"),
+                        st.daily_pnl_usd,
+                        st.session_pnl_usd,
+                        st.settled_fills_count,
+                        st.settled_fees_usd,
+                        st.settled_funding_usd,
+                        st.recovery_status,
+                    ))
+                    .monospace()
+                    .small()
+                    .color(MUTED),
+                );
+                if st.pilot_active {
+                    ui.label(
+                        RichText::new(format!(
+                            "ACTIVE PILOT {} · limits [{}] · session_rem={}s · lease_rem={}s",
+                            st.active_pilot_session_id.as_deref().unwrap_or("n/a"),
+                            st.pilot_limits_summary,
+                            st.pilot_session_remaining_secs.unwrap_or(0),
+                            st.pilot_lease_remaining_secs.unwrap_or(0),
+                        ))
+                        .monospace()
+                        .small()
+                        .color(EMERALD),
+                    );
+                }
                 if !st.entry_block_reason.is_empty() {
                     ui.label(
                         RichText::new(format!(
@@ -1287,15 +1428,30 @@ impl Cockpit {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                if self.engine_ipc_state.is_none()
-                    && ui
+                if self.engine_ipc_state.is_none() {
+                    if ui
                         .button("Start Supervised Headless Engine (OBSERVATION)")
                         .on_hover_text(
                             "Starts independent headless `--engine-worker` under WatchdogSupervisor (never opens a second window, never auto-resumes live entries)",
                         )
                         .clicked()
-                {
-                    self.spawn_supervised_engine_worker();
+                    {
+                        self.spawn_supervised_engine_worker(false);
+                    }
+                    let can_pilot_worker =
+                        self.treasury.is_wallet_configured() && !self.treasury.is_suspended();
+                    if ui
+                        .add_enabled(
+                            can_pilot_worker,
+                            egui::Button::new("Start Supervised Pilot-Capable Engine (Boots OBSERVATION)"),
+                        )
+                        .on_hover_text(
+                            "Starts supervised production-scoped worker in safe OBSERVATION mode; still requires TrustStore eligibility + explicit owner grant to enter RESTRICTED_PILOT.",
+                        )
+                        .clicked()
+                    {
+                        self.spawn_supervised_engine_worker(true);
+                    }
                 }
                 if ui.button("Refresh Engine State").clicked() {
                     self.send_engine_ipc_command(crate::engine_ipc::EngineControlCommand::GetState);
@@ -1311,6 +1467,15 @@ impl Cockpit {
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::EmergencySuspend {
                             reason: "Operator Cockpit IPC suspend".into(),
+                        },
+                    );
+                }
+                if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active)
+                    && ui.button("Revoke Pilot Grant").clicked()
+                {
+                    self.send_engine_ipc_command(
+                        crate::engine_ipc::EngineControlCommand::RevokePilot {
+                            reason: "Owner revoked pilot via Cockpit".into(),
                         },
                     );
                 }
@@ -1338,6 +1503,172 @@ impl Cockpit {
                     );
                 }
             });
+            if self.engine_ipc_state.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Controlled Close Confirmation ({}):",
+                            crate::engine_ipc::CONTROLLED_CLOSE_CONFIRMATION
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.pilot_close_confirm_input)
+                            .hint_text(crate::engine_ipc::CONTROLLED_CLOSE_CONFIRMATION)
+                            .desired_width(240.0),
+                    );
+                    let close_match = self.pilot_close_confirm_input.trim()
+                        == crate::engine_ipc::CONTROLLED_CLOSE_CONFIRMATION;
+                    if ui
+                        .add_enabled(
+                            close_match,
+                            egui::Button::new("Controlled Close & Shutdown"),
+                        )
+                        .clicked()
+                    {
+                        let confirm = self.pilot_close_confirm_input.trim().to_string();
+                        self.pilot_close_confirm_input.clear();
+                        self.send_engine_ipc_command(
+                            crate::engine_ipc::EngineControlCommand::ControlledCloseAndShutdown {
+                                confirmation: confirm,
+                            },
+                        );
+                    }
+                });
+            }
+            ui.collapsing(
+                RichText::new("Restricted Monitored Mainnet Pilot Activation (Real Money — Explicitly Gated)")
+                    .small()
+                    .strong()
+                    .color(AMETHYST),
+                |ui| {
+                    let cfg_sha = self.treasury.selected_strategy_config_sha3();
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let binding = crate::trusted_evidence::DeploymentBinding::current(&cfg_sha);
+                    let trusted = crate::trusted_evidence::TrustStore::open_default()
+                        .map(|s| s.readiness(&binding, now_ms))
+                        .unwrap_or_else(|_| crate::trusted_evidence::TrustedReadiness {
+                            build_identity: binding.build_identity.clone(),
+                            strategy_config_sha3: cfg_sha.clone(),
+                            statuses: Vec::new(),
+                            all_satisfied: false,
+                        });
+                    ui.label(
+                        RichText::new(format!(
+                            "TrustStore Eligibility ({}): {} · Config sha3={}… · Risk Policy default",
+                            trusted.build_identity,
+                            if trusted.all_satisfied { "ALL SATISFIED" } else { "LOCKED" },
+                            &cfg_sha[..16.min(cfg_sha.len())],
+                        ))
+                        .monospace()
+                        .small()
+                        .color(if trusted.all_satisfied { EMERALD } else { AMBER }),
+                    );
+                    for st in &trusted.statuses {
+                        if !st.satisfied {
+                            ui.label(
+                                RichText::new(format!("  [BLOCKED] {:?}: {}", st.kind, st.reason))
+                                    .monospace()
+                                    .small()
+                                    .color(Color32::from_rgb(247, 95, 105)),
+                            );
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Max Cap $");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_capital_usd).desired_width(56.0));
+                        ui.label("Max Order $");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_order_usd).desired_width(56.0));
+                        ui.label("Max Pos $");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_pos_usd).desired_width(56.0));
+                        ui.label("Max Agg $");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_agg_usd).desired_width(56.0));
+                        ui.label("Max Pos Count");
+                        ui.add(egui::DragValue::new(&mut self.pilot_max_positions).range(1..=10));
+                        ui.label("Lev x");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_leverage).desired_width(40.0));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Daily Loss $");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_daily_loss_usd).desired_width(56.0));
+                        ui.label("Session Loss $");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_session_loss_usd).desired_width(56.0));
+                        ui.label("Max DD Ratio");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_max_drawdown_ratio).desired_width(56.0));
+                        ui.label("Duration (m)");
+                        ui.add(egui::DragValue::new(&mut self.pilot_duration_mins).range(5..=240));
+                        ui.label("Lease (m)");
+                        ui.add(egui::DragValue::new(&mut self.pilot_lease_mins).range(2..=60));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Instruments CSV");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_symbols_csv).desired_width(140.0));
+                        ui.label("Strategy ID");
+                        ui.add(egui::TextEdit::singleline(&mut self.pilot_strategy_id_input).desired_width(160.0));
+                    });
+                    match self.build_owner_pilot_limits() {
+                        Ok(limits) => {
+                            let required_consent =
+                                crate::live_gate::restricted_pilot_consent_text(&limits);
+                            ui.label(
+                                RichText::new(format!("Verbatim Owner Consent Required:\n{required_consent}"))
+                                    .monospace()
+                                    .small()
+                                    .color(AMBER),
+                            );
+                            if ui.button("Copy Required Consent Text to Clipboard").clicked() {
+                                ui.ctx().copy_text(required_consent.clone());
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.pilot_consent_input)
+                                    .hint_text("Owner must type/paste exact verbatim consent above")
+                                    .desired_width(520.0),
+                            );
+                            let sup_ok = self
+                                .engine_ipc_state
+                                .as_ref()
+                                .is_some_and(|s| s.supervisor_pid.is_some() && s.supervisor_alive);
+                            let treasury_ok = self.treasury.is_wallet_configured()
+                                && self.treasury.profile().is_some_and(|p| p.wallet_authorized && p.risk_acknowledged)
+                                && !self.treasury.is_suspended();
+                            let consent_ok = self.pilot_consent_input.trim() == required_consent;
+                            let can_activate = trusted.all_satisfied && treasury_ok && sup_ok && consent_ok;
+                            if ui
+                                .add_enabled(
+                                    can_activate,
+                                    egui::Button::new("Activate Restricted Monitored Mainnet Pilot"),
+                                )
+                                .clicked()
+                            {
+                                let risk_sha = self
+                                    .engine_ipc_state
+                                    .as_ref()
+                                    .map(|s| s.deployed_risk_policy_sha3.clone())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| {
+                                        crate::aegis_sovereign::SovereignRiskPolicy::default()
+                                            .policy_sha3()
+                                            .unwrap_or_default()
+                                    });
+                                let consent = self.pilot_consent_input.trim().to_string();
+                                self.pilot_consent_input.clear();
+                                self.send_engine_ipc_command(
+                                    crate::engine_ipc::EngineControlCommand::ActivateRestrictedPilot {
+                                        limits,
+                                        owner_consent_statement: consent,
+                                        expected_strategy_config_sha3: cfg_sha,
+                                        expected_risk_policy_sha3: risk_sha,
+                                    },
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            ui.colored_label(Color32::from_rgb(247, 95, 105), format!("Limits invalid: {err}"));
+                        }
+                    }
+                },
+            );
             if let Some(ref note) = self.engine_ipc_notice {
                 ui.label(RichText::new(note).small().monospace().color(AMBER));
             }

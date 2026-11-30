@@ -29,6 +29,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const REGISTRY_VERSION: &str = "fang-registry-v1";
+/// Authoritative default planning confidence floor shared across Engine, ORACLE, GENESIS, and Paper.
+pub const DEFAULT_PLANNING_CONFIDENCE_FLOOR: f64 = 0.45;
+/// Canonical causal regime lookback bar count shared across Engine and ORACLE.
+pub const DEFAULT_REGIME_LOOKBACK_BARS: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -262,6 +266,22 @@ pub fn compute_adaptive_take_profit(
     }
 }
 
+fn default_allow_range_ema_anchor() -> bool {
+    true
+}
+fn default_regime_lookback_bars() -> usize {
+    DEFAULT_REGIME_LOOKBACK_BARS
+}
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+fn is_true(v: &bool) -> bool {
+    *v
+}
+fn is_default_regime_lookback(v: &usize) -> bool {
+    *v == DEFAULT_REGIME_LOOKBACK_BARS
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnifiedStrategyConfig {
     pub enabled_families: Vec<StrategyFamily>,
@@ -281,6 +301,18 @@ pub struct UnifiedStrategyConfig {
     pub grid_levels: usize,
     pub grid_step_bps: Decimal,
     pub grid_multiplier: Decimal,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub min_expected_edge_bps: f64,
+    #[serde(
+        default = "default_allow_range_ema_anchor",
+        skip_serializing_if = "is_true"
+    )]
+    pub allow_range_ema_anchor: bool,
+    #[serde(
+        default = "default_regime_lookback_bars",
+        skip_serializing_if = "is_default_regime_lookback"
+    )]
+    pub regime_lookback_bars: usize,
 }
 
 impl Default for UnifiedStrategyConfig {
@@ -310,6 +342,9 @@ impl Default for UnifiedStrategyConfig {
             grid_levels: 4,
             grid_step_bps: Decimal::from(50u32),
             grid_multiplier: Decimal::new(11, 1),
+            min_expected_edge_bps: 0.0,
+            allow_range_ema_anchor: true,
+            regime_lookback_bars: DEFAULT_REGIME_LOOKBACK_BARS,
         }
     }
 }
@@ -344,8 +379,11 @@ impl UnifiedStrategyConfig {
             cfg.offset_bps.is_finite()
                 && cfg.max_quote_distance_bps.is_finite()
                 && cfg.round_trip_cost_bps.is_finite()
-                && cfg.default_prior_confidence.is_finite(),
-            "strategy config contains non-finite values"
+                && cfg.default_prior_confidence.is_finite()
+                && cfg.min_expected_edge_bps.is_finite()
+                && cfg.min_expected_edge_bps >= 0.0
+                && (4..=128).contains(&cfg.regime_lookback_bars),
+            "strategy config contains non-finite or out-of-range values"
         );
         ensure!(
             !cfg.enabled_families
@@ -493,7 +531,10 @@ impl FangUnifiedPlanner {
                                     anchor_rep.fast_ema <= anchor_rep.slow_ema
                                         && anchor_rep.directional_deviation_bps >= -1200.0
                                 }
-                                _ => anchor_rep.directional_deviation_bps >= -60.0,
+                                _ => {
+                                    cfg.allow_range_ema_anchor
+                                        && anchor_rep.directional_deviation_bps >= -60.0
+                                }
                             };
                             if aligned {
                                 let sl = match side {
@@ -507,27 +548,30 @@ impl FangUnifiedPlanner {
                                 } else {
                                     (-anchor_rep.directional_deviation_bps).min(200.0) * 0.05
                                 };
-                                candidates.push(PlanCandidate {
-                                    id: format!("{}-{sym}-{strat_id}", input.correlation_id),
-                                    signal: Signal {
-                                        strategy: strat_id.into(),
-                                        venue: "hyperliquid".into(),
-                                        symbol: sym.clone(),
-                                        side,
-                                        confidence: conf,
-                                        expected_edge_bps: (raw_edge + 12.0).max(1.0),
-                                        stop_price: sl,
-                                        take_profit: tp,
-                                        reason: format!(
-                                            "FANG {strat_id} ({}) dev={:.1}bps",
-                                            regime.label(),
-                                            anchor_rep.directional_deviation_bps
-                                        ),
-                                        created_at,
-                                    },
-                                    reference_price: last_close,
-                                    requested_notional: base_notional,
-                                });
+                                let edge_bps = (raw_edge + 12.0).max(1.0);
+                                if edge_bps >= cfg.min_expected_edge_bps {
+                                    candidates.push(PlanCandidate {
+                                        id: format!("{}-{sym}-{strat_id}", input.correlation_id),
+                                        signal: Signal {
+                                            strategy: strat_id.into(),
+                                            venue: "hyperliquid".into(),
+                                            symbol: sym.clone(),
+                                            side,
+                                            confidence: conf,
+                                            expected_edge_bps: edge_bps,
+                                            stop_price: sl,
+                                            take_profit: tp,
+                                            reason: format!(
+                                                "FANG {strat_id} ({}) dev={:.1}bps",
+                                                regime.label(),
+                                                anchor_rep.directional_deviation_bps
+                                            ),
+                                            created_at,
+                                        },
+                                        reference_price: last_close,
+                                        requested_notional: base_notional,
+                                    });
+                                }
                             }
                         }
                     }
@@ -568,29 +612,29 @@ impl FangUnifiedPlanner {
                         let tp = compute_adaptive_take_profit(last_close, side, tp_pct, atr_pct);
                         let spread_pen =
                             (last_close - *ema_s.last().unwrap()).abs() / last_close * 10_000.0;
-                        candidates.push(PlanCandidate {
-                            id: format!("{}-{sym}-{strat_id}", input.correlation_id),
-                            signal: Signal {
-                                strategy: strat_id.into(),
-                                venue: "hyperliquid".into(),
-                                symbol: sym.clone(),
-                                side,
-                                confidence: conf,
-                                expected_edge_bps: (spread_pen * 0.2).max(4.0),
-                                stop_price: sl,
-                                take_profit: tp,
-                                reason: format!("FANG {strat_id} ({})", regime.label()),
-                                created_at,
-                            },
-                            reference_price: last_close,
-                            requested_notional: base_notional,
-                        });
+                        let edge_bps = (spread_pen * 0.2).max(4.0);
+                        if edge_bps >= cfg.min_expected_edge_bps {
+                            candidates.push(PlanCandidate {
+                                id: format!("{}-{sym}-{strat_id}", input.correlation_id),
+                                signal: Signal {
+                                    strategy: strat_id.into(),
+                                    venue: "hyperliquid".into(),
+                                    symbol: sym.clone(),
+                                    side,
+                                    confidence: conf,
+                                    expected_edge_bps: edge_bps,
+                                    stop_price: sl,
+                                    take_profit: tp,
+                                    reason: format!("FANG {strat_id} ({})", regime.label()),
+                                    created_at,
+                                },
+                                reference_price: last_close,
+                                requested_notional: base_notional,
+                            });
+                        }
                     }
-                    StrategyFamily::MeanReversion | StrategyFamily::RsiDivergence => {
-                        let strat_id = match fam {
-                            StrategyFamily::MeanReversion => "mean_reversion_bb",
-                            _ => "rsi_divergence",
-                        };
+                    StrategyFamily::MeanReversion => {
+                        let strat_id = "mean_reversion_bb";
                         let (conf, det) = weight_for(strat_id);
                         if det || regime != InferredRegime::MeanRevertingRange || closes.len() < 14
                         {
@@ -616,23 +660,70 @@ impl FangUnifiedPlanner {
                         let edge = ((tp - last_close).abs() / last_close * 10_000.0
                             - cfg.round_trip_cost_bps)
                             .max(1.0);
-                        candidates.push(PlanCandidate {
-                            id: format!("{}-{sym}-{strat_id}", input.correlation_id),
-                            signal: Signal {
-                                strategy: strat_id.into(),
-                                venue: "hyperliquid".into(),
-                                symbol: sym.clone(),
-                                side,
-                                confidence: conf,
-                                expected_edge_bps: edge,
-                                stop_price: sl,
-                                take_profit: tp,
-                                reason: format!("FANG {strat_id} BB reversion"),
-                                created_at,
-                            },
-                            reference_price: last_close,
-                            requested_notional: base_notional,
-                        });
+                        if edge >= cfg.min_expected_edge_bps {
+                            candidates.push(PlanCandidate {
+                                id: format!("{}-{sym}-{strat_id}", input.correlation_id),
+                                signal: Signal {
+                                    strategy: strat_id.into(),
+                                    venue: "hyperliquid".into(),
+                                    symbol: sym.clone(),
+                                    side,
+                                    confidence: conf,
+                                    expected_edge_bps: edge,
+                                    stop_price: sl,
+                                    take_profit: tp,
+                                    reason: format!("FANG {strat_id} BB reversion"),
+                                    created_at,
+                                },
+                                reference_price: last_close,
+                                requested_notional: base_notional,
+                            });
+                        }
+                    }
+                    StrategyFamily::RsiDivergence => {
+                        let strat_id = "rsi_divergence";
+                        let (conf, det) = weight_for(strat_id);
+                        if det || regime != InferredRegime::MeanRevertingRange || closes.len() < 16
+                        {
+                            continue;
+                        }
+                        let rsi_vals = math::rsi_series(&closes, 14);
+                        let Some(&rsi_now) = rsi_vals.last() else {
+                            continue;
+                        };
+                        let side = if rsi_now <= 32.0 {
+                            Side::Long
+                        } else if rsi_now >= 68.0 {
+                            Side::Short
+                        } else {
+                            continue;
+                        };
+                        let sl = match side {
+                            Side::Long => last_close * (1.0 - sl_pct),
+                            Side::Short => last_close * (1.0 + sl_pct),
+                        };
+                        let tp = compute_adaptive_take_profit(last_close, side, tp_pct, atr_pct);
+                        let dist_from_mid = (50.0 - rsi_now).abs();
+                        let edge = (dist_from_mid * 1.2 - cfg.round_trip_cost_bps).max(1.0);
+                        if edge >= cfg.min_expected_edge_bps {
+                            candidates.push(PlanCandidate {
+                                id: format!("{}-{sym}-{strat_id}", input.correlation_id),
+                                signal: Signal {
+                                    strategy: strat_id.into(),
+                                    venue: "hyperliquid".into(),
+                                    symbol: sym.clone(),
+                                    side,
+                                    confidence: conf,
+                                    expected_edge_bps: edge,
+                                    stop_price: sl,
+                                    take_profit: tp,
+                                    reason: format!("FANG {strat_id} RSI={rsi_now:.1}"),
+                                    created_at,
+                                },
+                                reference_price: last_close,
+                                requested_notional: base_notional,
+                            });
+                        }
                     }
                     StrategyFamily::VolatilityBreakout => {
                         let strat_id = "volatility_breakout";
@@ -656,25 +747,28 @@ impl FangUnifiedPlanner {
                             };
                             let tp =
                                 compute_adaptive_take_profit(last_close, side, tp_pct, atr_pct);
-                            candidates.push(PlanCandidate {
-                                id: format!("{}-{sym}-{strat_id}", input.correlation_id),
-                                signal: Signal {
-                                    strategy: strat_id.into(),
-                                    venue: "hyperliquid".into(),
-                                    symbol: sym.clone(),
-                                    side,
-                                    confidence: conf,
-                                    expected_edge_bps: (bar_range_bps * 0.25).max(3.0),
-                                    stop_price: sl,
-                                    take_profit: tp,
-                                    reason: format!(
-                                        "FANG vol breakout range={bar_range_bps:.1}bps"
-                                    ),
-                                    created_at,
-                                },
-                                reference_price: last_close,
-                                requested_notional: base_notional,
-                            });
+                            let edge_bps = (bar_range_bps * 0.25).max(3.0);
+                            if edge_bps >= cfg.min_expected_edge_bps {
+                                candidates.push(PlanCandidate {
+                                    id: format!("{}-{sym}-{strat_id}", input.correlation_id),
+                                    signal: Signal {
+                                        strategy: strat_id.into(),
+                                        venue: "hyperliquid".into(),
+                                        symbol: sym.clone(),
+                                        side,
+                                        confidence: conf,
+                                        expected_edge_bps: edge_bps,
+                                        stop_price: sl,
+                                        take_profit: tp,
+                                        reason: format!(
+                                            "FANG vol breakout range={bar_range_bps:.1}bps"
+                                        ),
+                                        created_at,
+                                    },
+                                    reference_price: last_close,
+                                    requested_notional: base_notional,
+                                });
+                            }
                         }
                     }
                     StrategyFamily::BoundedGrid => {}

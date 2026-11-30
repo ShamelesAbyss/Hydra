@@ -63,31 +63,52 @@ pub struct LiveAuthorizationRequest {
 }
 
 impl LiveAuthorizationRequest {
-    /// Inspect local non-secret Treasury profile flags best-effort (fail closed if missing/corrupt).
-    pub fn from_treasury_store(
+    /// Inspect local non-secret Treasury profile flags at `store` (fail closed if missing/corrupt).
+    pub fn from_treasury_store_at(
+        store: &crate::treasury::TreasuryStore,
         channel: ExecutionChannel,
         configured_live_trading: bool,
         cli_live_requested: bool,
     ) -> Self {
-        let (treasury_authorized, emergency_suspended) =
-            match crate::treasury::TreasuryStore::default_store()
-                .and_then(|s| s.load_profile().map(|opt| (s, opt)))
-            {
-                Ok((store, Some(profile))) => (
-                    profile.wallet_authorized
-                        && profile.risk_acknowledged
-                        && store.has_protected_key()
-                        && !profile.emergency_suspended,
-                    profile.emergency_suspended,
-                ),
-                _ => (false, false),
-            };
+        let (treasury_authorized, emergency_suspended) = match store.load_profile() {
+            Ok(Some(profile)) => (
+                profile.wallet_authorized
+                    && profile.risk_acknowledged
+                    && store.has_protected_key()
+                    && !profile.emergency_suspended,
+                profile.emergency_suspended,
+            ),
+            _ => (false, false),
+        };
         Self {
             channel,
             configured_live_trading,
             cli_live_requested,
             treasury_authorized,
             emergency_suspended,
+        }
+    }
+
+    /// Inspect local non-secret Treasury profile flags best-effort (fail closed if missing/corrupt).
+    pub fn from_treasury_store(
+        channel: ExecutionChannel,
+        configured_live_trading: bool,
+        cli_live_requested: bool,
+    ) -> Self {
+        match crate::treasury::TreasuryStore::default_store() {
+            Ok(store) => Self::from_treasury_store_at(
+                &store,
+                channel,
+                configured_live_trading,
+                cli_live_requested,
+            ),
+            Err(_) => Self {
+                channel,
+                configured_live_trading,
+                cli_live_requested,
+                treasury_authorized: false,
+                emergency_suspended: false,
+            },
         }
     }
 }
@@ -572,6 +593,10 @@ pub enum PilotOrderType {
     NativeReduceOnlyStop,
 }
 
+fn default_max_concurrent_positions() -> usize {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MonitoredPilotLimits {
     pub wallet_address: String,
@@ -580,7 +605,11 @@ pub struct MonitoredPilotLimits {
     pub strategy_registry_version: String,
     pub max_allocated_capital_usd: rust_decimal::Decimal,
     pub max_order_notional_usd: rust_decimal::Decimal,
+    #[serde(default)]
+    pub max_position_notional_usd: Option<rust_decimal::Decimal>,
     pub max_aggregate_exposure_usd: rust_decimal::Decimal,
+    #[serde(default = "default_max_concurrent_positions")]
+    pub max_concurrent_positions: usize,
     pub max_leverage: rust_decimal::Decimal,
     pub max_daily_loss_usd: rust_decimal::Decimal,
     pub max_session_loss_usd: rust_decimal::Decimal,
@@ -627,6 +656,17 @@ impl MonitoredPilotLimits {
             self.max_order_notional_usd > Decimal::ZERO
                 && self.max_order_notional_usd <= self.max_allocated_capital_usd,
             "max_order_notional_usd must be in (0, max_allocated_capital_usd]"
+        );
+        if let Some(pos_cap) = self.max_position_notional_usd {
+            ensure!(
+                pos_cap >= self.max_order_notional_usd
+                    && pos_cap <= self.max_aggregate_exposure_usd,
+                "max_position_notional_usd must be in [max_order_notional_usd, max_aggregate_exposure_usd]"
+            );
+        }
+        ensure!(
+            (1..=10).contains(&self.max_concurrent_positions),
+            "max_concurrent_positions must be in 1..=10"
         );
         ensure!(
             self.max_leverage > Decimal::ZERO && self.max_leverage <= Decimal::from(5u32),
@@ -1137,9 +1177,15 @@ pub fn authorize_restricted_mainnet_pilot(
 struct PilotAuthorityState {
     grant: Option<MonitoredPilotGrant>,
     revoked_reason: Option<String>,
+    emergency_suspended: bool,
+    supervisor_required: bool,
+    supervisor_alive: bool,
+    supervisor_issue: Option<String>,
     daily_pnl_usd: rust_decimal::Decimal,
     session_pnl_usd: rust_decimal::Decimal,
     current_exposure_usd: rust_decimal::Decimal,
+    open_positions_count: usize,
+    symbol_exposure_usd: std::collections::BTreeMap<String, rust_decimal::Decimal>,
     effective_equity_usd: Option<rust_decimal::Decimal>,
     high_water_equity_usd: Option<rust_decimal::Decimal>,
     deployed_strategy_config_sha3: Option<String>,
@@ -1221,6 +1267,40 @@ impl PilotAuthorityCell {
         g.deployed_risk_policy_sha3 = Some(risk_policy_sha3.into());
     }
 
+    pub fn set_emergency_suspended(&self, suspended: bool) {
+        let mut g = self.inner.lock().unwrap();
+        g.emergency_suspended = suspended;
+        if suspended {
+            g.grant = None;
+            if g.revoked_reason.is_none() {
+                g.revoked_reason = Some("emergency suspension latched".into());
+            }
+        }
+    }
+
+    pub fn set_supervisor_status(&self, required: bool, alive: bool, issue: Option<String>) {
+        let mut g = self.inner.lock().unwrap();
+        g.supervisor_required = required;
+        g.supervisor_alive = alive;
+        g.supervisor_issue = issue.clone();
+        if required && !alive {
+            g.grant = None;
+            if g.revoked_reason.is_none() {
+                g.revoked_reason = Some(issue.unwrap_or_else(|| "watchdog supervisor lost".into()));
+            }
+        }
+    }
+
+    pub fn update_position_exposure(
+        &self,
+        open_positions_count: usize,
+        symbol_exposure: std::collections::BTreeMap<String, rust_decimal::Decimal>,
+    ) {
+        let mut g = self.inner.lock().unwrap();
+        g.open_positions_count = open_positions_count;
+        g.symbol_exposure_usd = symbol_exposure;
+    }
+
     /// Owner supervision renewal applied directly to the live grant; the result reflects actual
     /// acceptance (session match, unexpired session, monotonic clock).
     pub fn renew(&self, session_id: &str, now_ms: i64) -> Result<i64> {
@@ -1268,6 +1348,11 @@ pub fn require_entry_mutation_authority(
     );
     let state = cell.map(|c| {
         let g = c.inner.lock().unwrap();
+        let sym_exp = g
+            .symbol_exposure_usd
+            .get(&ctx.symbol.trim().to_ascii_uppercase())
+            .copied()
+            .unwrap_or(Decimal::ZERO);
         (
             g.grant.clone(),
             g.daily_pnl_usd,
@@ -1278,6 +1363,12 @@ pub fn require_entry_mutation_authority(
             g.high_water_equity_usd,
             g.deployed_strategy_config_sha3.clone(),
             g.deployed_risk_policy_sha3.clone(),
+            g.emergency_suspended,
+            g.supervisor_required,
+            g.supervisor_alive,
+            g.supervisor_issue.clone(),
+            g.open_positions_count,
+            sym_exp,
         )
     });
     let (
@@ -1290,6 +1381,12 @@ pub fn require_entry_mutation_authority(
         hwm_opt,
         strat_sha_opt,
         risk_sha_opt,
+        cell_suspended,
+        supervisor_required,
+        supervisor_alive,
+        supervisor_issue,
+        open_positions_count,
+        symbol_exposure_usd,
     ) = match state {
         Some(s) => s,
         None if ctx.production => {
@@ -1297,6 +1394,16 @@ pub fn require_entry_mutation_authority(
         }
         None => return Ok(()),
     };
+    ensure!(
+        !cell_suspended,
+        "entry denied: engine emergency suspension active"
+    );
+    if supervisor_required && !supervisor_alive {
+        bail!(
+            "entry denied: external watchdog supervisor liveness failed ({})",
+            supervisor_issue.unwrap_or_else(|| "supervisor missing or heartbeat stale".into())
+        );
+    }
     let Some(grant) = grant else {
         if ctx.production {
             bail!(
@@ -1309,6 +1416,23 @@ pub fn require_entry_mutation_authority(
         return Ok(());
     };
     let eff_exposure = ctx.current_exposure_usd.max(cell_exposure);
+    ensure!(
+        symbol_exposure_usd > Decimal::ZERO
+            || open_positions_count < grant.limits.max_concurrent_positions,
+        "entry denied: open positions {} reached max_concurrent_positions {}",
+        open_positions_count,
+        grant.limits.max_concurrent_positions
+    );
+    let pos_cap = grant
+        .limits
+        .max_position_notional_usd
+        .unwrap_or(grant.limits.max_order_notional_usd);
+    ensure!(
+        symbol_exposure_usd + ctx.requested_notional_usd <= pos_cap,
+        "entry denied: post-order position exposure {} exceeds max_position_notional_usd {}",
+        symbol_exposure_usd + ctx.requested_notional_usd,
+        pos_cap
+    );
     ensure!(
         grant.limits.permitted_order_types.contains(&ctx.order_type),
         "entry denied: order type {:?} not permitted by owner pilot ceilings",
@@ -1390,10 +1514,9 @@ pub fn require_entry_mutation_authority(
     )
 }
 
-/// Narrow risk-reducing authority (reduce-only exits, reduce-only native stops, cancellation of
-/// identified protective/entry orders). Never authorizes exposure increase, reversal, transfers or
-/// withdrawals. Remains available during suspension and after grant expiry/restart.
-pub fn require_risk_reduction_authority(
+/// Narrow risk-reducing authority at an explicit Treasury store.
+pub fn require_risk_reduction_authority_at(
+    store: &crate::treasury::TreasuryStore,
     channel: ExecutionChannel,
     configured_live: bool,
 ) -> Result<()> {
@@ -1402,7 +1525,6 @@ pub fn require_risk_reduction_authority(
         "[{}] risk-reducing production action requires ENABLE_LIVE_TRADING=true",
         channel.label()
     );
-    let store = crate::treasury::TreasuryStore::default_store()?;
     let profile = store
         .load_profile()?
         .ok_or_else(|| anyhow::anyhow!("[{}] no Treasury profile", channel.label()))?;
@@ -1414,11 +1536,22 @@ pub fn require_risk_reduction_authority(
     Ok(())
 }
 
-/// Production live runtime construction: requires configured live trading and an authorized
-/// Treasury signer, but confers NO entry authority (entries additionally require an attached
-/// `ProductionMainnet` grant at every mutation boundary). Suspension still permits construction
-/// so verified positions can receive protective management after a restart.
-pub fn require_live_runtime_construction(req: &LiveAuthorizationRequest) -> Result<()> {
+/// Narrow risk-reducing authority (reduce-only exits, reduce-only native stops, cancellation of
+/// identified protective/entry orders). Never authorizes exposure increase, reversal, transfers or
+/// withdrawals. Remains available during suspension and after grant expiry/restart.
+pub fn require_risk_reduction_authority(
+    channel: ExecutionChannel,
+    configured_live: bool,
+) -> Result<()> {
+    let store = crate::treasury::TreasuryStore::default_store()?;
+    require_risk_reduction_authority_at(&store, channel, configured_live)
+}
+
+/// Production live runtime construction against an explicit Treasury store.
+pub fn require_live_runtime_construction_at(
+    store: &crate::treasury::TreasuryStore,
+    req: &LiveAuthorizationRequest,
+) -> Result<()> {
     ensure!(
         !req.cli_live_requested || req.configured_live_trading,
         "[{}] --live requested without ENABLE_LIVE_TRADING=true",
@@ -1429,7 +1562,16 @@ pub fn require_live_runtime_construction(req: &LiveAuthorizationRequest) -> Resu
         "[{}] live execution disabled (ENABLE_LIVE_TRADING=false)",
         req.channel.label()
     );
-    require_risk_reduction_authority(req.channel, req.configured_live_trading)
+    require_risk_reduction_authority_at(store, req.channel, req.configured_live_trading)
+}
+
+/// Production live runtime construction: requires configured live trading and an authorized
+/// Treasury signer, but confers NO entry authority (entries additionally require an attached
+/// `ProductionMainnet` grant at every mutation boundary). Suspension still permits construction
+/// so verified positions can receive protective management after a restart.
+pub fn require_live_runtime_construction(req: &LiveAuthorizationRequest) -> Result<()> {
+    let store = crate::treasury::TreasuryStore::default_store()?;
+    require_live_runtime_construction_at(&store, req)
 }
 
 #[cfg(test)]
