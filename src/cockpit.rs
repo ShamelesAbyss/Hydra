@@ -345,6 +345,7 @@ impl SynapseCockpitState {
 }
 
 struct EngineIpcTaskReq {
+    network_generation: u64,
     is_poll: bool,
     root: PathBuf,
     id: String,
@@ -353,6 +354,7 @@ struct EngineIpcTaskReq {
 }
 
 struct EngineIpcTaskResp {
+    network_generation: u64,
     is_poll: bool,
     result: Result<crate::engine_ipc::EngineControlResponse, String>,
 }
@@ -400,6 +402,7 @@ pub struct Cockpit {
     engine_ipc_nonce: u64,
     engine_pilot_session_input: String,
     last_engine_ipc_poll: Option<Instant>,
+    engine_ipc_network_generation: u64,
     engine_ipc_tx: SyncSender<EngineIpcTaskReq>,
     engine_ipc_rx: Receiver<EngineIpcTaskResp>,
     engine_ipc_poll_in_flight: bool,
@@ -599,6 +602,7 @@ impl Cockpit {
                         .map_err(|e| format!("{e:#}"));
                         if ipc_resp_tx
                             .send(EngineIpcTaskResp {
+                                network_generation: req.network_generation,
                                 is_poll: req.is_poll,
                                 result,
                             })
@@ -665,6 +669,7 @@ impl Cockpit {
             engine_ipc_nonce: 1,
             engine_pilot_session_input: String::new(),
             last_engine_ipc_poll: None,
+            engine_ipc_network_generation: 0,
             engine_ipc_tx,
             engine_ipc_rx,
             engine_ipc_poll_in_flight: false,
@@ -1411,6 +1416,7 @@ impl Cockpit {
         if self.selected_network == net && self.treasury.active_network() == net {
             return;
         }
+        self.engine_ipc_network_generation = self.engine_ipc_network_generation.wrapping_add(1);
         self.selected_network = net;
         self.treasury.set_network(net);
         self.engine_ipc_root = self.base_data_dir.join(net.slug()).join("engine");
@@ -1731,6 +1737,11 @@ impl Cockpit {
 
     fn drain_engine_ipc_responses(&mut self) {
         while let Ok(msg) = self.engine_ipc_rx.try_recv() {
+            // A response from a prior selection must not replace current readiness,
+            // even if the operator switched away and back to the same network.
+            if msg.network_generation != self.engine_ipc_network_generation {
+                continue;
+            }
             if msg.is_poll {
                 self.engine_ipc_poll_in_flight = false;
                 match msg.result {
@@ -1811,6 +1822,7 @@ impl Cockpit {
         }
         self.engine_ipc_nonce = crate::engine_ipc::EngineIpcClient::next_nonce();
         let req = EngineIpcTaskReq {
+            network_generation: self.engine_ipc_network_generation,
             is_poll: true,
             root: self.engine_ipc_root.clone(),
             id: self.engine_ipc_id.clone(),
@@ -1834,6 +1846,7 @@ impl Cockpit {
         }
         self.engine_ipc_nonce = crate::engine_ipc::EngineIpcClient::next_nonce();
         let req = EngineIpcTaskReq {
+            network_generation: self.engine_ipc_network_generation,
             is_poll: false,
             root: self.engine_ipc_root.clone(),
             id: self.engine_ipc_id.clone(),

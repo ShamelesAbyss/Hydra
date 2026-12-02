@@ -35,3 +35,15 @@ Operational Awakening Hotfix is distinct from final Sovereign Intelligence
 target 2.3.0. Its release workflow prepares a draft, uploads and checks the
 complete asset list, then publishes after tag, audit, Windows and Linux jobs pass.
 Evolution compatibility will be verified against the published release separately.
+
+Evolution trust finding: the shipped v2.2.1 client has no pinned release public
+key. Its existing policy can discover and checksum-stage an unsigned release
+but locks automatic replacement. Signed automatic updates require an authorized
+release signing key, signatures produced outside the repository, and a trusted
+client build with that public key pinned. No updater safety checks were changed.
+Tagged v2.2.2 release workflow: https://github.com/ShamelesAbyss/Hydra/actions/runs/46840210029.
+
+IPC now ignores responses from prior network selections, including a switch away
+and back. Queued requests still target the network chosen when sent. Emergency
+command priority and cancellation of unsent activation requests remain separate
+work. Keep the next changes on main without modifying the v2.2.2 tag.
