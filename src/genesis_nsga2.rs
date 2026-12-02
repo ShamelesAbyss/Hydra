@@ -307,6 +307,25 @@ pub fn run_nsga2_campaign(
     opts: &Nsga2Options,
     resume: Option<&Nsga2Checkpoint>,
 ) -> Result<Nsga2CampaignReport> {
+    run_nsga2_campaign_with_cancel(dataset, train_bars, embargo_bars, opts, resume, None)
+}
+
+pub(crate) fn run_nsga2_campaign_with_cancel(
+    dataset: &MultiMarketDataset,
+    train_bars: usize,
+    embargo_bars: usize,
+    opts: &Nsga2Options,
+    resume: Option<&Nsga2Checkpoint>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Nsga2CampaignReport> {
+    let check_cancel = || {
+        ensure!(
+            !cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+            "NSGA-II research cancelled"
+        );
+        Ok(())
+    };
+    check_cancel()?;
     let (timeline, _) = dataset.validate_and_fingerprint()?;
     ensure!(
         opts.population >= 4
@@ -378,6 +397,7 @@ pub fn run_nsga2_campaign(
     }
 
     for _gen in start_gen..opts.generations {
+        check_cancel()?;
         let missing: Vec<Nsga2Params> = population_params
             .iter()
             .filter(|p| !evaluated_map.contains_key(*p))
@@ -396,7 +416,7 @@ pub fn run_nsga2_campaign(
             // Bounded deterministic parallel evaluation: each chunk returns ordered results
             // under ResourceBudgetScheduler so at least 1 ProtectiveCritical slot remains free.
             let chunk_sz = missing.len().div_ceil(effective_workers).max(1);
-            let mut results_buf: Vec<Result<Nsga2Candidate>> = Vec::with_capacity(missing.len());
+            let mut results_buf = Vec::with_capacity(missing.len());
             let scope_res = std::thread::scope(|scope| -> Result<()> {
                 let mut handles = Vec::new();
                 for chunk in missing.chunks(chunk_sz) {
@@ -404,15 +424,18 @@ pub fn run_nsga2_campaign(
                         chunk
                             .iter()
                             .cloned()
-                            .map(|p| evaluate_single(p, &train_ds, opts))
-                            .collect::<Vec<_>>()
+                            .map(|p| {
+                                check_cancel()?;
+                                evaluate_single(p, &train_ds, opts)
+                            })
+                            .collect::<Result<Vec<_>>>()
                     }));
                 }
                 for h in handles {
                     let part = h
                         .join()
                         .map_err(|_| anyhow::anyhow!("NSGA-II evaluation worker panicked"))?;
-                    results_buf.extend(part);
+                    results_buf.extend(part?);
                 }
                 Ok(())
             });
@@ -420,8 +443,7 @@ pub fn run_nsga2_campaign(
                 scheduler.release(crate::qualification::WorkloadPriority::ResearchBackground);
             }
             scope_res?;
-            for res in results_buf {
-                let cand = res?;
+            for cand in results_buf {
                 evaluated_map.insert(cand.params.clone(), cand);
             }
         }
@@ -479,6 +501,7 @@ pub fn run_nsga2_campaign(
 
     let mut held_out_assessments = Vec::new();
     for cand in pareto_front.iter().take(4) {
+        check_cancel()?;
         let rep = simulate_portfolio(&held_out_ds, &cand.params.to_unified_config(), &opts.exec)?;
         held_out_assessments.push(Nsga2HeldOutResult {
             candidate_id: cand.id.clone(),
@@ -491,6 +514,7 @@ pub fn run_nsga2_campaign(
     hasher.update(train_digest.as_bytes());
     let _ = hasher;
 
+    check_cancel()?;
     let checkpoint = Nsga2Checkpoint {
         schema_version: 1,
         dataset_sha3_256: train_digest,
@@ -551,6 +575,21 @@ mod tests {
     use super::*;
     use crate::core::Candle;
     use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn cancelled_campaign_returns_no_partial_report() {
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        let error = run_nsga2_campaign_with_cancel(
+            &sample_dataset(),
+            40,
+            4,
+            &Nsga2Options::default(),
+            None,
+            Some(&flag),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+    }
 
     fn sample_dataset() -> MultiMarketDataset {
         let t0 = 1_700_000_000_000_i64;

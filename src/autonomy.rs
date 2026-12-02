@@ -11,7 +11,7 @@
 use crate::config::AppConfig;
 use crate::core::Candle;
 use crate::fang_engine::{StrategyFamily, UnifiedStrategyConfig};
-use crate::genesis_nsga2::{run_nsga2_campaign, Nsga2Options};
+use crate::genesis_nsga2::{run_nsga2_campaign_with_cancel, Nsga2Options};
 use crate::oracle_research::{InstrumentSpec, MultiMarketDataset};
 use crate::qualification::{evaluate_and_record_historical_oos, StrategyAcceptanceVerdict};
 use crate::testnet_qualify::{run_testnet_scenario, TestnetQualifyReport, TestnetScenarioParams};
@@ -709,7 +709,14 @@ pub fn evaluate_dataset_autonomously(
         max_drawdown_cap_pct: 25.0,
         ..Default::default()
     };
-    let nsga = run_nsga2_campaign(ds, train_bars, embargo_bars, &nsga_opts, None)?;
+    let nsga = run_nsga2_campaign_with_cancel(
+        ds,
+        train_bars,
+        embargo_bars,
+        &nsga_opts,
+        None,
+        Some(cancel),
+    )?;
     ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
 
     let mut candidates: Vec<(String, UnifiedStrategyConfig)> = vec![

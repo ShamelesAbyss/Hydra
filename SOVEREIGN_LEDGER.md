@@ -227,3 +227,7 @@ after the cockpit closes. Lost supervision, suspension, grant expiry or slow
 engine ticks signal cancellation. The worker does not publish qualification
 evidence or deploy its shadow candidate. The cockpit handles preparation before
 activation and avoids launching a duplicate periodic research cycle during a grant.
+
+GENESIS now observes the worker's cancellation flag between candidate
+evaluations, generations, and held-out runs. A cancelled campaign yields no
+partial report for ORACLE or strategy selection.
