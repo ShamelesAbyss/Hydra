@@ -360,9 +360,17 @@ struct EngineIpcTaskResp {
 }
 
 enum ResearchJobResult {
-    Evaluated(Box<crate::autonomy::AutonomousResearchOutcome>),
-    RestoredMainnet { path: PathBuf, digest: String },
+    Evaluated {
+        outcome: Box<crate::autonomy::AutonomousResearchOutcome>,
+        shadow: bool,
+    },
+    RestoredMainnet {
+        path: PathBuf,
+        digest: String,
+    },
 }
+
+const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 pub struct Cockpit {
     started: Instant,
@@ -419,6 +427,7 @@ pub struct Cockpit {
     host_targets: Arc<Mutex<(PathBuf, PathBuf)>>,
     stop_workers: Arc<AtomicBool>,
     auto_research_rx: Option<Receiver<Result<ResearchJobResult, String>>>,
+    next_preparation_cycle: Option<Instant>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
     auto_testnet_proof_note: Option<String>,
@@ -688,6 +697,7 @@ impl Cockpit {
             host_targets,
             stop_workers,
             auto_research_rx: None,
+            next_preparation_cycle: None,
             last_research_outcome: None,
             auto_testnet_proof_rx: None,
             auto_testnet_proof_note: None,
@@ -1455,6 +1465,7 @@ impl Cockpit {
         self.engine_ipc_poll_in_flight = false;
         self.engine_pilot_session_input.clear();
         self.pending_auto_activate = None;
+        self.next_preparation_cycle = None;
         self.pilot_approved_scope = None;
         self.boundaries_proposed_for_wallet = None;
         self.last_research_outcome = None;
@@ -1538,7 +1549,7 @@ impl Cockpit {
         }
     }
 
-    fn start_autonomous_research(&mut self, ctx: &egui::Context) {
+    fn start_autonomous_research(&mut self, ctx: &egui::Context, reuse_saved: bool, shadow: bool) {
         if self.auto_research_rx.is_some() {
             return;
         }
@@ -1563,15 +1574,12 @@ impl Cockpit {
             .name("hydra-auto-research".into())
             .spawn(move || {
                 let trust = crate::trusted_evidence::TrustStore::open_default().ok();
-                if let Some((path, digest)) =
-                    trust
-                        .as_ref()
-                        .filter(|_| net.is_mainnet())
-                        .and_then(|trust| {
-                            crate::autonomy::find_qualified_mainnet_strategy(
-                                &out_dir, trust, &cancel,
-                            )
-                        })
+                if let Some((path, digest)) = trust
+                    .as_ref()
+                    .filter(|_| net.is_mainnet() && reuse_saved && !shadow)
+                    .and_then(|trust| {
+                        crate::autonomy::find_qualified_mainnet_strategy(&out_dir, trust, &cancel)
+                    })
                 {
                     handle.finish(true, "Recovered current qualified Mainnet strategy.");
                     let _ = tx.send(Ok(ResearchJobResult::RestoredMainnet { path, digest }));
@@ -1587,7 +1595,10 @@ impl Cockpit {
                     Some(&handle),
                 );
                 let out = match res {
-                    Ok(o) => Ok(ResearchJobResult::Evaluated(Box::new(o))),
+                    Ok(outcome) => Ok(ResearchJobResult::Evaluated {
+                        outcome: Box::new(outcome),
+                        shadow,
+                    }),
                     Err(e) => {
                         let msg = crate::telemetry::redact_diagnostic(&format!("{e:#}"));
                         handle.finish(false, msg.clone());
@@ -1775,10 +1786,14 @@ impl Cockpit {
             if let Some(res) = res {
                 self.auto_research_rx = None;
                 match res {
-                    Ok(ResearchJobResult::Evaluated(out))
-                        if out.network == self.selected_network =>
-                    {
-                        if self.selected_network.is_testnet() || out.qualified_for_mainnet {
+                    Ok(ResearchJobResult::Evaluated {
+                        outcome: out,
+                        shadow,
+                    }) if out.network == self.selected_network => {
+                        if !shadow
+                            && !self.strategy_scope_in_use()
+                            && (self.selected_network.is_testnet() || out.qualified_for_mainnet)
+                        {
                             if let Ok(cfg) =
                                 crate::fang_engine::UnifiedStrategyConfig::load_artifact(
                                     &out.strategy_artifact_path,
@@ -1795,14 +1810,14 @@ impl Cockpit {
                         self.engine_ipc_notice = Some(out.explanation.clone());
                         self.last_research_outcome = Some(*out);
                     }
-                    Ok(ResearchJobResult::Evaluated(out)) => {
+                    Ok(ResearchJobResult::Evaluated { outcome: out, .. }) => {
                         self.engine_ipc_notice = Some(format!(
                             "{} research finished. Its result was not applied to this network.",
                             out.network.label()
                         ));
                     }
                     Ok(ResearchJobResult::RestoredMainnet { path, digest }) => {
-                        if self.selected_network.is_mainnet() {
+                        if self.selected_network.is_mainnet() && !self.strategy_scope_in_use() {
                             use crate::fang_engine::UnifiedStrategyConfig;
                             match UnifiedStrategyConfig::load_artifact(&path) {
                                 Ok(config)
@@ -1873,6 +1888,7 @@ impl Cockpit {
             ui_ms,
             eng_tick_ms,
         ));
+        self.poll_preparation_schedule(frame_start, ui.ctx());
         if let Some(ref st) = self.engine_ipc_state {
             self.task_registry.upsert_external(
                 "engine-worker",
@@ -1905,6 +1921,47 @@ impl Cockpit {
             }
         }
         let _ = (frame_start, ui);
+    }
+
+    fn strategy_scope_in_use(&self) -> bool {
+        self.pilot_approved_scope.is_some()
+            || self.pending_auto_activate.is_some()
+            || self
+                .engine_ipc_state
+                .as_ref()
+                .is_some_and(|state| state.pilot_active || !state.account_masked.is_empty())
+    }
+
+    fn poll_preparation_schedule(&mut self, now: Instant, ctx: &egui::Context) {
+        if self.treasury.is_suspended() {
+            self.next_preparation_cycle = None;
+            return;
+        }
+        if self.next_preparation_cycle.is_none_or(|due| now < due)
+            || self
+                .last_resource_snap
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.throttle.pause_background_research)
+            || self.auto_research_rx.is_some()
+        {
+            return;
+        }
+        self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
+        self.start_autonomous_research(ctx, false, self.strategy_scope_in_use());
+        if self.selected_network.is_mainnet()
+            && self
+                .treasury
+                .cached_trusted_readiness(ctx)
+                .statuses
+                .iter()
+                .any(|status| {
+                    status.kind
+                        == crate::trusted_evidence::TrustedEvidenceKind::PublicPaperLifecycle
+                        && !status.satisfied
+                })
+        {
+            self.start_auto_public_paper(ctx);
+        }
     }
 
     fn drain_engine_ipc_responses(&mut self) {
@@ -2355,6 +2412,16 @@ impl Cockpit {
 
             ui.separator();
             section_title(ui, "PREPARE LEVIATHAN", CYAN);
+            if self.auto_research_rx.is_some() {
+                ui.label("Hydra is checking strategies against historical market data.");
+            } else if let Some(next_cycle) = self.next_preparation_cycle {
+                if self.last_resource_snap.as_ref().is_some_and(|snapshot| snapshot.throttle.pause_background_research) {
+                    ui.label("Research is waiting for system load to fall.");
+                } else {
+                    let wait = next_cycle.saturating_duration_since(Instant::now());
+                    ui.label(format!("Next research check in about {} min.", wait.as_secs().div_ceil(60)));
+                }
+            }
             if let Some(wallet) = self.treasury.verification() {
                 ui.label(format!(
                     "Available collateral: ${:.2} · Account equity: ${:.2} · Markets discovered: {}",
@@ -2371,7 +2438,7 @@ impl Cockpit {
             if !treasury_ok && ui.button("Open selected network Treasury").clicked() {
                 self.open_workspace(Workspace::Treasury);
             }
-            if treasury_ok {
+            if treasury_ok && (self.selected_network.is_testnet() || trusted.all_satisfied) {
                 if let (Ok(limits), Some(risk)) = (&built_limits, &reviewed_risk) {
                     let consent = if self.selected_network.is_testnet() {
                         crate::live_gate::autonomous_testnet_consent_text(limits)
@@ -2520,6 +2587,7 @@ impl Cockpit {
                     })
                     .clicked()
                 {
+                    self.next_preparation_cycle = Some(Instant::now() + PREPARATION_INTERVAL);
                     if !can_start_click {
                         if !self.treasury.is_wallet_configured() {
                             self.open_workspace(Workspace::Treasury);
@@ -2528,7 +2596,7 @@ impl Cockpit {
                         }
                         if self.selected_network.is_mainnet() {
                             if historical_missing {
-                                self.start_autonomous_research(ui.ctx());
+                                self.start_autonomous_research(ui.ctx(), true, self.strategy_scope_in_use());
                             }
                             if paper_missing {
                                 self.start_auto_public_paper(ui.ctx());
@@ -2599,6 +2667,7 @@ impl Cockpit {
                     .clicked()
                 {
                     let n = self.task_registry.stop_nonessential_tasks();
+                    self.next_preparation_cycle = None;
                     self.engine_ipc_notice = Some(format!(
                         "Stopped {n} non-essential background task(s); essential engine & protective stops remain untouched."
                     ));
@@ -2612,6 +2681,7 @@ impl Cockpit {
                 .clicked()
                 {
                     self.pending_auto_activate = None;
+                    self.next_preparation_cycle = None;
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::GracefulShutdown,
                     );
@@ -2629,7 +2699,7 @@ impl Cockpit {
                     .on_disabled_hover_text("Research is already running. Check Active Tasks for progress.")
                 .clicked()
                 {
-                    self.start_autonomous_research(ui.ctx());
+                    self.start_autonomous_research(ui.ctx(), false, self.strategy_scope_in_use());
                 }
                 if self.selected_network.is_testnet() {
                     let tn_busy = self.auto_testnet_proof_rx.is_some();

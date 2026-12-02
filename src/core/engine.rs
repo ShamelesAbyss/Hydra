@@ -2532,9 +2532,19 @@ impl Engine {
                     Ok(pair) => pair,
                     Err(e) => {
                         summary.risk_rejected += 1;
-                        let _ =
-                            self.storage
-                                .record_error(self.session_id, "precision", &e.to_string());
+                        let detail = e.to_string();
+                        let _ = self
+                            .storage
+                            .record_error(self.session_id, "precision", &detail);
+                        self.control_authority.record_decision(
+                            crate::engine_ipc::DecisionExplanation {
+                                timestamp_ms: now_ms,
+                                symbol: sig.symbol.clone(),
+                                strategy: sig.strategy.clone(),
+                                outcome: "Order skipped".into(),
+                                reason: format!("The proposed size or price cannot meet the exchange rules within the current limits. {detail}"),
+                            },
+                        );
                         continue;
                     }
                 },

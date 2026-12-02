@@ -180,6 +180,19 @@ The cockpit displays verified collateral, equity and the full discovery count,
 with the session approval next to preparation. The existing digest-bound
 consent, recovery and Watchdog checks still govern grant dispatch.
 
-Remaining acceptance includes continuous research scheduling, affordable
-market sizing against venue precision, and the full Windows operational
+Remaining acceptance includes background research independent of the cockpit,
+affordable market sizing against venue precision, and the full Windows operational
 lifecycle. Testnet exchange evidence requires an authorized sandbox wallet.
+
+Awaken now enables a periodic preparation pass in the running cockpit. Every
+15 minutes, when host load permits, it runs fresh research and retries missing
+Mainnet paper qualification. A reviewed or engine-bound strategy keeps its
+configuration while new candidates are studied in shadow. Network changes,
+emergency suspension, shutdown and the background stop control disarm the
+schedule. This does not establish research continuity after the cockpit closes.
+The decision feed now reports orders skipped by the venue precision and
+minimum-notional checks. The checks themselves are unchanged.
+
+Clean-profile Windows GUI smoke showed Awaken opening wallet setup while
+remaining dormant, the next research check in Command Overview, and emergency
+suspension clearing that countdown. No credential or exchange probe was used.
