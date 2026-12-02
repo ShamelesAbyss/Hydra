@@ -72,3 +72,16 @@ Windows disposable handoff fixtures passed: altered bytes were refused before
 replacement, and an executable that exited during startup triggered rollback to
 the original SHA-256. Six Evolution tests passed on 2.2.3. Actual GUI installation
 and trusted signing key provisioning remain separate verification steps.
+
+Release v2.2.3 is frozen at ff30046; tagged verification runs under
+https://github.com/ShamelesAbyss/Hydra/actions/runs/46847225941. Confirm publication,
+the standalone SHA-256 and its official asset listing before claiming delivery.
+To enable signing, provision a dedicated secp256k1 release key outside Git,
+put its SEC1 public key hex in the repository variable HYDRA_RELEASE_PUBLIC_KEY,
+and place the private scalar hex in the protected Actions secret
+HYDRA_RELEASE_SIGNING_KEY. Never use a trading wallet key for release signing.
+
+The disabled-control audit started with pause, resume, graceful shutdown, research,
+Testnet proof and controlled close. These controls now explain prerequisites on
+hover. Remaining work includes emergency queue priority and making qualification
+prerequisites accessible through the primary cockpit workflow.

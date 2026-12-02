@@ -2253,7 +2253,8 @@ impl Cockpit {
                         self.engine_ipc_state.is_some() && !is_paused,
                         egui::Button::new("Pause New Entries"),
                     )
-                    .clicked()
+                    .on_disabled_hover_text("Start the supervised engine first. If it is already paused, no action is needed.")
+                .clicked()
                 {
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::PauseNewEntries {
@@ -2266,7 +2267,8 @@ impl Cockpit {
                         self.engine_ipc_state.is_some() && is_paused,
                         egui::Button::new("Resume Authorized Operation"),
                     )
-                    .clicked()
+                    .on_disabled_hover_text("Connect to a paused supervised engine with an authorized session.")
+                .clicked()
                 {
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::ResumeEntries {
@@ -2304,7 +2306,8 @@ impl Cockpit {
                         self.engine_ipc_state.is_some(),
                         egui::Button::new("Graceful Shutdown"),
                     )
-                    .clicked()
+                    .on_disabled_hover_text("Start or reconnect to the supervised engine before requesting shutdown.")
+                .clicked()
                 {
                     self.pending_auto_activate = None;
                     self.send_engine_ipc_command(
@@ -2321,7 +2324,8 @@ impl Cockpit {
                         !res_busy,
                         egui::Button::new("Run Autonomous Research & Qualification"),
                     )
-                    .clicked()
+                    .on_disabled_hover_text("Research is already running. Check Active Tasks for progress.")
+                .clicked()
                 {
                     self.start_autonomous_research(ui.ctx());
                 }
@@ -2332,7 +2336,8 @@ impl Cockpit {
                             !tn_busy && treasury_ok,
                             egui::Button::new("Run Automated Testnet Proof"),
                         )
-                        .clicked()
+                        .on_disabled_hover_text("Verify and authorize the dedicated Testnet wallet first. Check Active Tasks if a proof is running.")
+                .clicked()
                     {
                         self.start_auto_testnet_proof(ui.ctx());
                     }
@@ -2408,7 +2413,8 @@ impl Cockpit {
                             close_match,
                             egui::Button::new("Controlled Close & Shutdown"),
                         )
-                        .clicked()
+                        .on_disabled_hover_text("Review the selected session and enter the displayed close confirmation.")
+                .clicked()
                     {
                         let confirm = self.pilot_close_confirm_input.trim().to_string();
                         self.pilot_close_confirm_input.clear();
