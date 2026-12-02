@@ -150,3 +150,9 @@ rejected candidate cannot overwrite material already selected for deployment.
 Concurrent producers serialize TrustStore key initialization with a filesystem
 lock, then reuse the initialized key. Running historical and paper preparation
 together on a clean profile cannot replace the key used to MAC either record.
+
+The pilot-capable worker now waits for a completed engine tick and an
+explicitly clean recovery result before accepting a grant. A connected
+Watchdog and initialized IPC listener alone cannot establish recovery. The
+cockpit waits for that first tick before forwarding a pending consent and
+exposes recovery holds in the existing entry-gate status.

@@ -1874,11 +1874,16 @@ impl Cockpit {
                         let ready_to_activate = sup_ready
                             && resp.ok
                             && !resp.emergency_suspended
+                            && !resp.account_masked.is_empty()
+                            && resp.recovery_status == "clean";
+                        let first_tick_pending = resp.engine_ticks == 0
+                            && resp.ok
+                            && !resp.emergency_suspended
                             && !resp.account_masked.is_empty();
                         let deployed_strategy = resp.deployed_strategy_config_sha3.clone();
                         let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
-                        if sup_ready {
+                        if sup_ready && !first_tick_pending {
                             if let Some((net, limits, consent, expected_strategy, expected_risk)) =
                                 self.pending_auto_activate.take()
                             {
@@ -2390,6 +2395,9 @@ impl Cockpit {
                         && !state.account_masked.is_empty()
                         && state.deployed_strategy_config_sha3 == cfg_sha
                 });
+                let worker_recovered = self.engine_ipc_state.as_ref().is_none_or(|state| {
+                    state.engine_ticks > 0 && state.recovery_status == "clean"
+                });
                 if !worker_compatible {
                     ui.colored_label(AMBER, "The connected worker cannot activate this session. Review recovery status and use Graceful Shutdown before starting a new worker.");
                 }
@@ -2419,12 +2427,14 @@ impl Cockpit {
                             "Waiting for the supervised worker to connect.".into()
                         } else if !worker_compatible {
                             "Review the connected worker's recovery state and request Graceful Shutdown before starting a replacement.".into()
+                        } else if !worker_recovered {
+                            "Wait for the worker to complete recovery and settlement checks. Review Entry gate if a hold remains.".into()
                         } else if !consent_ok {
                             "Review and approve the current session boundaries below".into()
                         } else {
                             "Launch WatchdogSupervisor + EngineWorker & authorize autonomous operation".into()
                         };
-                        (!already_active && worker_compatible && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
+                        (!already_active && worker_compatible && worker_recovered && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
                     }
                     Err(e) => (false, format!("Invalid limits: {e}")),
                 };

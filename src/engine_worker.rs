@@ -357,6 +357,11 @@ pub async fn run_headless_engine_worker_with_venues(
                 snap.unresolved_intents
             );
             ensure!(
+                snap.engine_ticks > 0 && snap.recovery_status == "clean",
+                "cannot activate until engine recovery and settlement checks are clean (status: {})",
+                snap.recovery_status
+            );
+            ensure!(
                 snap.protective_stops_verified,
                 "cannot activate session without verified protective stops"
             );
