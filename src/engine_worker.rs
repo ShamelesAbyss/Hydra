@@ -28,6 +28,63 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
+const SHADOW_RESEARCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShadowResearchAction {
+    Wait,
+    Cancel,
+    Start,
+}
+
+#[derive(Default)]
+struct ShadowResearchSchedule {
+    session: Option<String>,
+    next_due: Option<tokio::time::Instant>,
+}
+
+impl ShadowResearchSchedule {
+    fn poll(
+        &mut self,
+        now: tokio::time::Instant,
+        session: Option<&str>,
+        slow_tick: bool,
+        busy: bool,
+    ) -> ShadowResearchAction {
+        if self.session.as_deref() != session {
+            self.session = session.map(str::to_owned);
+            self.next_due = session.map(|_| now + SHADOW_RESEARCH_INTERVAL);
+            return ShadowResearchAction::Cancel;
+        }
+        if session.is_none() || slow_tick {
+            return ShadowResearchAction::Cancel;
+        }
+        if !busy && self.next_due.is_some_and(|due| now >= due) {
+            self.next_due = Some(now + SHADOW_RESEARCH_INTERVAL);
+            return ShadowResearchAction::Start;
+        }
+        ShadowResearchAction::Wait
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shadow_research_waits_for_scope_and_engine_capacity() {
+    use ShadowResearchAction::{Cancel, Start, Wait};
+    let mut schedule = ShadowResearchSchedule::default();
+    let now = tokio::time::Instant::now();
+    let due = now + SHADOW_RESEARCH_INTERVAL;
+    assert_eq!(schedule.poll(now, None, false, false), Cancel);
+    assert_eq!(schedule.poll(now, Some("session-a"), false, false), Cancel);
+    assert_eq!(schedule.poll(now, Some("session-a"), false, false), Wait);
+    assert_eq!(schedule.poll(due, Some("session-a"), true, false), Cancel);
+    assert_eq!(schedule.poll(due, Some("session-a"), false, true), Wait);
+    assert_eq!(schedule.poll(due, Some("session-a"), false, false), Start);
+    assert_eq!(schedule.poll(due, Some("session-b"), false, true), Cancel);
+    assert_eq!(schedule.poll(due, Some("session-b"), false, false), Wait);
+    assert_eq!(schedule.poll(due, None, false, false), Cancel);
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineWorkerConfig {
     pub network: TradingNetwork,
@@ -444,8 +501,7 @@ pub async fn run_headless_engine_worker_with_venues(
 
     let poll_ms = worker_cfg.poll_interval_ms.clamp(200, 30_000);
     let mut tick: u64 = 0;
-    let interval = Duration::from_secs(15 * 60);
-    let mut next_research = tokio::time::Instant::now() + interval;
+    let mut research_schedule = ShadowResearchSchedule::default();
     let research_cancel = Arc::new(AtomicBool::new(false));
     let mut research_job: Option<std::thread::JoinHandle<()>> = None;
     loop {
@@ -464,30 +520,26 @@ pub async fn run_headless_engine_worker_with_venues(
         }
         if worker_cfg.pilot_capable {
             let status = authority.snapshot();
-            let active = authority
-                .pilot
-                .snapshot()
-                .is_some_and(|grant| grant.is_active_at(Utc::now().timestamp_millis()))
-                && status.supervisor_alive
-                && !status.emergency_suspended;
-            if !active {
-                research_cancel.store(true, Ordering::Relaxed);
-                next_research = tokio::time::Instant::now() + interval;
-            }
-            if status.tick_latency_ms >= poll_ms {
-                research_cancel.store(true, Ordering::Relaxed);
-            }
+            let active_grant = authority.pilot.snapshot().filter(|grant| {
+                grant.is_active_at(Utc::now().timestamp_millis())
+                    && status.supervisor_alive
+                    && !status.emergency_suspended
+            });
             if research_job.as_ref().is_some_and(|job| job.is_finished()) {
                 if let Some(job) = research_job.take() {
                     let _ = job.join();
                 }
             }
-            if active
-                && research_job.is_none()
-                && status.tick_latency_ms < poll_ms
-                && tokio::time::Instant::now() >= next_research
-            {
-                next_research = tokio::time::Instant::now() + interval;
+            let action = research_schedule.poll(
+                tokio::time::Instant::now(),
+                active_grant.as_ref().map(|grant| grant.session_id()),
+                status.tick_latency_ms >= poll_ms,
+                research_job.is_some(),
+            );
+            if action == ShadowResearchAction::Cancel {
+                research_cancel.store(true, Ordering::Relaxed);
+            }
+            if action == ShadowResearchAction::Start {
                 research_cancel.store(false, Ordering::Relaxed);
                 let cancel = research_cancel.clone();
                 let network = worker_cfg.network;

@@ -231,3 +231,8 @@ activation and avoids launching a duplicate periodic research cycle during a gra
 GENESIS now observes the worker's cancellation flag between candidate
 evaluations, generations, and held-out runs. A cancelled campaign yields no
 partial report for ORACLE or strategy selection.
+
+The supervised research timer is scoped to the grant session ID. Replacing a
+grant cancels the earlier campaign and starts a new interval. An offline
+clock-driven test covers the first due run, busy work, slow ticks, replacement,
+and revocation without calling the exchange.
