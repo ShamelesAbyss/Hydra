@@ -16,7 +16,7 @@ Obsidian-glass command center · Dedicated OS-protected Treasury · Verified nat
 </div>
 
 > [!IMPORTANT]
-> **Public Release `v2.2.1 | PERFORMANCE & STABILITY HOTFIX` (advancing from `v2.2.0 | PROJECT SOVEREIGN AUTONOMY`). Eliminates GUI-thread `nvidia-smi` subprocess stalls, synchronous TCP IPC timeouts, per-frame DPAPI `TrustStore` verification, and blocking SQLite/Paper polls on the main render thread.**
+> **Public Release `v2.2.2 | OPERATIONAL AWAKENING HOTFIX`. Introduces explicit session approval, supervised startup checks, and clearer Treasury verification.**
 > **Mainnet fails closed in `MODE: DORMANT` pending external OOS strategy acceptance (`NO_QUALIFIED_STRATEGY`), owner Testnet functional proof, and owner pilot consent; Testnet supports autonomous sandbox operation (`PilotGrantScope::TestnetSandbox`) independently of Mainnet profitability certification.**
 > Public distribution does **not** certify unattended live trading or profitable Mainnet edge. **Why Mainnet stays locked (`NO_QUALIFIED_STRATEGY`):** (1) prior historical strategy campaigns returned `NO_QUALIFIED_STRATEGY` (`v2.0.1` Lab `BTC/ETH/SOL` 1h `-9.27%` holdout / `-0.83%` WF OOS; `v2.1.0` Lab v3 Track A `-14.65%` holdout / `-1.71%` WF OOS, Track B `-1.60%` WF OOS), (2) real owner-funded Hyperliquid Testnet functional execution requires owner sandbox credentials/funds, (3) no owner `MonitoredPilotGrant` is shipped, (4) unattended `AWAKENED` operation stays `PendingCertification`, and (5) `PINNED_RELEASE_SIGNING_PUBKEY_HEX` remains unset. All historical releases remain preserved in [GitHub Releases](https://github.com/ShamelesAbyss/Hydra/releases).
 >
@@ -39,7 +39,7 @@ Compiled executables, portable packages, source archives, release notes and SHA-
 
 | Track | Current Status | Contents in GitHub Releases |
 | :--- | :--- | :--- |
-| **Latest Public Release** | **`v2.2.1 \| PERFORMANCE & STABILITY HOTFIX`** | Self-contained **`HYDRA-Leviathan-Windows-x64.exe`** (all `v2.2.0` Sovereign Autonomy capabilities + non-blocking background host telemetry/DPAPI `TrustStore` cache/Engine IPC/Synapse workers with `CREATE_NO_WINDOW`, Glow compatibility), portable Windows ZIP, and SHA-256 checksum manifest |
+| **Latest Public Release** | **`v2.2.2 \| OPERATIONAL AWAKENING HOTFIX`** | Self-contained **`HYDRA-Leviathan-Windows-x64.exe`** (all `v2.2.0` Sovereign Autonomy capabilities + non-blocking background host telemetry/DPAPI `TrustStore` cache/Engine IPC/Synapse workers with `CREATE_NO_WINDOW`, Glow compatibility), portable Windows ZIP, and SHA-256 checksum manifest |
 | **Qualification & Activation Gate** | **Testnet Autonomous / Mainnet Locked (`MODE: DORMANT`)** | Mainnet boots dormant with **`NO_QUALIFIED_STRATEGY`** pending external OOS strategy acceptance, owner Testnet proof & pilot consent; Testnet exercises full trading/AEGIS/settlement machinery independently using valueless funds |
 | **Authoritative Development Branch** | [`main`](https://github.com/ShamelesAbyss/Hydra/tree/main) | Continuous engineering directly on `main` (internal test prereleases never replace Latest) |
 

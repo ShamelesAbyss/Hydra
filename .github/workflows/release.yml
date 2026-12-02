@@ -123,7 +123,7 @@ jobs:
           $pkg = "hydra-$version-x86_64-unknown-linux-gnu"
           New-Item -ItemType Directory -Path "dist/$pkg" -Force | Out-Null
           Copy-Item "target/release/hydra" "dist/$pkg/hydra"
-          Copy-Item README.md,LICENSE,AGENTS.md,MILESTONE_MATRIX.md,VISUAL_CAMPAIGN.md,HUNTER.md,ANALYTICS.md,CONTRIBUTING.md,CONSOLIDATION.md,PROJECT_STATUS.md,TEST_RESULTS.md,ARCHITECTURE.md,RISK_MANAGEMENT.md,HYPERLIQUID_INTEGRATION.md,COCKPIT_GUIDE.md,BACKTESTING.md,OPTIMIZATION.md,DEPENDENCY_AUDIT.md,RELEASE_NOTES.md "dist/$pkg/"
+          Copy-Item README.md,LICENSE,AGENTS.md,MILESTONE_MATRIX.md,VISUAL_CAMPAIGN.md,SOVEREIGN_LEDGER.md,HUNTER.md,ANALYTICS.md,CONTRIBUTING.md,CONSOLIDATION.md,PROJECT_STATUS.md,TEST_RESULTS.md,ARCHITECTURE.md,RISK_MANAGEMENT.md,HYPERLIQUID_INTEGRATION.md,COCKPIT_GUIDE.md,BACKTESTING.md,OPTIMIZATION.md,DEPENDENCY_AUDIT.md,RELEASE_NOTES.md "dist/$pkg/"
           Copy-Item config "dist/$pkg/config" -Recurse
           Copy-Item .cursor "dist/$pkg/.cursor" -Recurse -Force
           New-Item -ItemType Directory -Path "dist/$pkg/docs" -Force | Out-Null
@@ -181,7 +181,7 @@ jobs:
           Copy-Item "stage/win/$standaloneExe" "$winDir/$standaloneExe" -Force
           Copy-Item "stage/win/hydra-cockpit.exe" "$winDir/hydra-cockpit.exe" -Force
           Copy-Item "stage/win/hydra.exe" "$winDir/hydra.exe" -Force
-          Copy-Item README.md,LICENSE,AGENTS.md,MILESTONE_MATRIX.md,VISUAL_CAMPAIGN.md,HUNTER.md,ANALYTICS.md,CONTRIBUTING.md,CONSOLIDATION.md,PROJECT_STATUS.md,TEST_RESULTS.md,ARCHITECTURE.md,RISK_MANAGEMENT.md,HYPERLIQUID_INTEGRATION.md,COCKPIT_GUIDE.md,BACKTESTING.md,OPTIMIZATION.md,DEPENDENCY_AUDIT.md,RELEASE_NOTES.md "$winDir/"
+          Copy-Item README.md,LICENSE,AGENTS.md,MILESTONE_MATRIX.md,VISUAL_CAMPAIGN.md,SOVEREIGN_LEDGER.md,HUNTER.md,ANALYTICS.md,CONTRIBUTING.md,CONSOLIDATION.md,PROJECT_STATUS.md,TEST_RESULTS.md,ARCHITECTURE.md,RISK_MANAGEMENT.md,HYPERLIQUID_INTEGRATION.md,COCKPIT_GUIDE.md,BACKTESTING.md,OPTIMIZATION.md,DEPENDENCY_AUDIT.md,RELEASE_NOTES.md "$winDir/"
           Copy-Item config "$winDir/config" -Recurse
           Copy-Item .cursor "$winDir/.cursor" -Recurse -Force
           New-Item -ItemType Directory -Path "$winDir/docs" -Force | Out-Null
@@ -264,13 +264,11 @@ jobs:
             "$out/$linuxSums"
           )
 
-          # Create visible non-draft GitHub Release.
+          # Stage a draft so the updater cannot discover a partial release.
           # Public SemVer releases set make_latest=true; prereleases never replace Latest.
-          $createArgs = @('release', 'create', $tag, '--title', $titleLine, '--notes-file', 'RELEASE_NOTES.md')
+          $createArgs = @('release', 'create', $tag, '--title', $titleLine, '--notes-file', 'RELEASE_NOTES.md', '--draft', '--latest=false')
           if ($isPrerelease) {
-            $createArgs += @('--prerelease', '--latest=false')
-          } else {
-            $createArgs += '--latest'
+            $createArgs += '--prerelease'
           }
           & gh @createArgs
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
@@ -285,6 +283,15 @@ jobs:
             }
             if (-not $uploaded) { throw "Failed to upload release asset $asset" }
           }
+
+          $draftNames = gh release view $tag --json assets --jq '.assets[].name'
+          if ($LASTEXITCODE -ne 0) { throw "Could not inspect draft assets" }
+          foreach ($asset in $assets) {
+            if ((Split-Path -Leaf $asset) -notin $draftNames) { throw "Draft is missing $asset" }
+          }
+          $latest = if ($isPrerelease) { '--latest=false' } else { '--latest' }
+          gh release edit $tag --draft=false $latest
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish complete release $tag" }
 
           # 7. Verify public unauthenticated accessibility, Latest resolution, & exact SHA-256 digest.
           Start-Sleep -Seconds 5

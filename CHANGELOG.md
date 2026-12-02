@@ -1,3 +1,9 @@
+## 2.2.2 — Operational Awakening Hotfix
+
+- Report missing or malformed market constraints and refresh capital proposals after wallet discovery.
+- Route Treasury activation through supervised controls and bind owner approval to reviewed limits and configuration.
+- Cancel pending startup on a configuration mismatch or emergency suspension.
+
 ## 2.2.1 — v2.2.1 | PERFORMANCE & STABILITY HOTFIX
 
 - **Eliminated GUI/Render Thread Stutters & Blocking Calls (`src/watchdog.rs`, `src/autonomy.rs`, `src/treasury_ui.rs`, `src/cockpit.rs`):**

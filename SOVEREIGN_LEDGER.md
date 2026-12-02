@@ -29,3 +29,9 @@ canonical consent and strategy/risk digests. Activation also requires verified
 wallet discovery and suppresses duplicate pending starts. Windows WGPU compile
 check passed. Run the offline supervised refusal suite and verify the UI with
 changed limits and a worker digest mismatch. Next address emergency queue priority.
+
+The supervised activation refusal fixture passed. The intermediate 2.2.2
+Operational Awakening Hotfix is distinct from final Sovereign Intelligence
+target 2.3.0. Its release workflow prepares a draft, uploads and checks the
+complete asset list, then publishes after tag, audit, Windows and Linux jobs pass.
+Evolution compatibility will be verified against the published release separately.
