@@ -47,3 +47,28 @@ IPC now ignores responses from prior network selections, including a switch away
 and back. Queued requests still target the network chosen when sent. Emergency
 command priority and cancellation of unsent activation requests remain separate
 work. Keep the next changes on main without modifying the v2.2.2 tag.
+
+## v2.2.3 updater checkpoint
+
+The release workflow accepts a repository release public-key variable and a
+protected release signing secret. It compiles the signer before exposing the
+secret and refuses a key mismatch or a signature that the updater cannot verify.
+A matching trusted key has not been provisioned. Existing unpinned installations
+require a trusted bootstrap build to authenticate future signed releases.
+
+The Windows Evolution UI can request an explicit checksum-only install of an
+unsigned official standalone package. Advertised signature failures are blocked.
+The handoff checks that the cockpit exited, rechecks the staged and copied bytes,
+and uses atomic replacement with early-startup rollback. Registered engines and
+pending activation block installation. The full process handoff still needs a
+Windows walkthrough using disposable copies.
+
+Remaining friction audit: verify engine shutdown and activation under queue
+pressure, explain stale registrations, test the restart and rollback path with
+the official artifact, and trace manual research and qualification prerequisites
+from the primary cockpit. Continue the v2.3.0 phase ledger above.
+
+Windows disposable handoff fixtures passed: altered bytes were refused before
+replacement, and an executable that exited during startup triggered rollback to
+the original SHA-256. Six Evolution tests passed on 2.2.3. Actual GUI installation
+and trusted signing key provisioning remain separate verification steps.

@@ -36,7 +36,11 @@ pub const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 /// Pinned compressed secp256k1 release-signing public key (33-byte hex).
 /// Remains `None` until dedicated offline/CI release-signing key infrastructure
 /// is configured. Automatic installation is disabled while `None`.
-pub const PINNED_RELEASE_SIGNING_PUBKEY_HEX: Option<&str> = None;
+pub const PINNED_RELEASE_SIGNING_PUBKEY_HEX: Option<&str> =
+    match option_env!("HYDRA_RELEASE_PUBLIC_KEY") {
+        Some(key) if !key.is_empty() => Some(key),
+        _ => None,
+    };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpdateChannel {
@@ -422,9 +426,21 @@ pub struct StagedUpdate {
     pub size_bytes: u64,
     pub provenance: ProvenanceStatus,
     pub staged_at: String,
+    #[serde(skip)]
+    official_github_package: bool,
 }
 
 impl StagedUpdate {
+    pub fn checksum_install_allowed(&self) -> bool {
+        self.official_github_package
+            && self.sha256_verified
+            && self.sha256 == self.expected_sha256
+            && matches!(
+                self.provenance,
+                ProvenanceStatus::Unsigned | ProvenanceStatus::Unconfigured
+            )
+    }
+
     /// Automatic in-place installation is strictly permitted ONLY when both
     /// SHA-256 integrity AND cryptographic signed provenance succeeded.
     pub fn auto_install_allowed(&self) -> bool {
@@ -1029,7 +1045,12 @@ pub fn download_and_stage_release(
     fs::rename(&partial_path, &final_path).context("promote verified file into staging")?;
 
     // Evaluate cryptographic signed provenance.
+    let signature_advertised =
+        candidate.signed_manifest_asset.is_some() || candidate.signature_asset.is_some();
     let provenance = match (pinned_pubkey_hex, signed_pair) {
+        (_, None) if signature_advertised => ProvenanceStatus::Invalid(
+            "Published signature and manifest could not both be retrieved".into(),
+        ),
         (None, _) => ProvenanceStatus::Unconfigured,
         (Some(_), None) => ProvenanceStatus::Unsigned,
         (Some(pk), Some((m_bytes, sig_hex))) => verify_signed_manifest(
@@ -1043,7 +1064,20 @@ pub fn download_and_stage_release(
         ),
     };
 
+    let official_url = |item: &GitHubAsset| {
+        item.browser_download_url
+            == format!(
+                "https://github.com/ShamelesAbyss/Hydra/releases/download/{}/{}",
+                candidate.tag_name, item.name
+            )
+    };
     let staged = StagedUpdate {
+        official_github_package: !allow_loopback
+            && candidate.tag_name == format!("v{version_str}")
+            && asset.name == "HYDRA-Leviathan-Windows-x64.exe"
+            && official_url(asset)
+            && official_url(checksum_asset)
+            && !signature_advertised,
         version: version_str,
         tag_name: candidate.tag_name.clone(),
         asset_name: asset.name.clone(),
@@ -1171,11 +1205,33 @@ pub fn rollback_from_backup(
 
 /// Validates all gates and prepares (but does NOT bypass signing or maintenance gates)
 /// an atomic replacement plan for a staged, cryptographically verified executable.
+pub fn launch_restart_handoff(script: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").context("SystemRoot unavailable")?;
+        let powershell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        std::process::Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(fs::canonicalize(script)?)
+            .creation_flags(0x08000000)
+            .spawn()
+            .context("start Windows update handoff")?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = script;
+        bail!("In-place installation is available on Windows")
+    }
+}
+
 pub fn prepare_verified_restart_script(
     staged: &StagedUpdate,
     gate: &MaintenanceGate,
     current_exe: &Path,
     updates_root: &Path,
+    checksum_only_approved: bool,
 ) -> Result<PathBuf> {
     if !gate.safe_to_install {
         bail!(
@@ -1183,7 +1239,9 @@ pub fn prepare_verified_restart_script(
             gate.blockers.join(" | ")
         );
     }
-    if !staged.auto_install_allowed() {
+    if !(staged.auto_install_allowed()
+        || checksum_only_approved && staged.checksum_install_allowed())
+    {
         bail!(
             "Automatic installation is locked: provenance is {}",
             staged.provenance.label()
@@ -1198,7 +1256,7 @@ pub fn prepare_verified_restart_script(
     }
 
     let backup = backup_executable(current_exe, &installed_version().to_string(), updates_root)?;
-    let script_path = updates_root.join("apply-verified-update.ps1");
+    let script_path = updates_root.join(format!("apply-{}.ps1", uuid::Uuid::new_v4()));
     let pid = std::process::id();
     let script = format!(
         "$ErrorActionPreference = 'Stop'\r\n\
@@ -1207,16 +1265,33 @@ pub fn prepare_verified_restart_script(
            if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ break }}\r\n\
            Start-Sleep -Milliseconds 500\r\n\
          }}\r\n\
+         if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {{ throw 'Hydra did not exit. Update canceled.' }}\r\n\
          $staged = '{staged}'\r\n\
          $dest = '{dest}'\r\n\
          $backup = '{backup}'\r\n\
+         $replaced = $false
+         $next = \"$dest.{attempt}.next\"
+         $previous = \"$dest.{attempt}.previous\"
          try {{\r\n\
-           Copy-Item -Path $staged -Destination $dest -Force\r\n\
-           Start-Process -FilePath $dest\r\n\
+           if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne '{backup_sha}') {{ throw 'Installed executable changed since backup' }}
+           if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne '{sha}') {{ throw 'Staged checksum mismatch' }}
+           [IO.File]::Copy($staged, $next)
+           if ((Get-FileHash -LiteralPath $next -Algorithm SHA256).Hash -ne '{sha}') {{ throw 'Copy checksum mismatch' }}
+           [IO.File]::Replace($next, $dest, $previous)
+           $replaced = $true\r\n\
+           $newApp = Start-Process -FilePath $dest -PassThru
+           if ($newApp.WaitForExit(3000)) {{ throw 'Updated application exited during startup' }}\r\n\
          }} catch {{\r\n\
-           if (Test-Path $backup) {{ Copy-Item -Path $backup -Destination $dest -Force }}\r\n\
+           if ($replaced -and (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -eq '{backup_sha}') {{
+               [IO.File]::Replace($previous, $dest, \"$dest.{attempt}.failed\")
+               Start-Process -FilePath $dest
+           }}
+           Set-Content -LiteralPath \"$PSCommandPath.error.txt\" -Value $_.Exception.Message\r\n\
            throw\r\n\
          }}\r\n",
+        attempt = uuid::Uuid::new_v4(),
+        sha = staged.sha256,
+        backup_sha = backup.sha256,
         staged = staged.staged_path.display().to_string().replace('\'', "''"),
         dest = current_exe.display().to_string().replace('\'', "''"),
         backup = backup.backup_path.display().to_string().replace('\'', "''"),
@@ -1660,6 +1735,18 @@ mod tests {
         assert!(staged.sha256_verified);
         assert_eq!(staged.sha256, payload_sha);
         assert!(!staged.auto_install_allowed());
+        assert!(
+            !staged.checksum_install_allowed(),
+            "loopback assets cannot use the official-release fallback"
+        );
+        let mut official = staged.clone();
+        official.official_github_package = true;
+        assert!(official.checksum_install_allowed());
+        official.provenance = ProvenanceStatus::Invalid("signature invalid".into());
+        assert!(!official.checksum_install_allowed());
+        official.provenance = ProvenanceStatus::Unconfigured;
+        official.expected_sha256 = "different".into();
+        assert!(!official.checksum_install_allowed());
         assert_eq!(staged.provenance, ProvenanceStatus::Unconfigured);
 
         // Verify backup + rollback integrity.

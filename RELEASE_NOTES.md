@@ -1,15 +1,5 @@
-# v2.2.2 | OPERATIONAL AWAKENING HOTFIX
+# v2.2.3 | REMOVE OPERATIONAL FRICTION
 
-Treasury reports perpetual market discovery failures and refreshes proposed
-capital boundaries after wallet discovery. The Cockpit asks for explicit approval
-of reviewed limits before starting supervised activation. Startup rejects
-configuration mismatches, and emergency suspension cancels pending activation.
+Evolution offers owner-approved checksum-only installation for unsigned official GitHub Windows packages. Signed installation requires a pinned public key and compatible signed release provenance. Incomplete or invalid advertised signatures are ineligible. Windows replacement waits for cockpit exit, checks the staged bytes, preserves a backup, and restores the previous executable on detected early startup failure. Active engine registrations and pending activation block in-place replacement.
 
-This is an intermediate usability release. The complete Sovereign Intelligence
-workflow, sustained desktop verification and exchange-confirmed Testnet
-execution are separate acceptance goals for the ongoing v2.3.0 campaign.
-
-The Windows WGPU standalone executable and portable ZIP are supplied through
-GitHub Releases with the checksum manifest and structured release metadata.
-The structured manifest is release metadata, separate from optional signed
-provenance. Evolution's existing integrity policy still applies.
+Clients shipped without a pinned key cannot authenticate signed releases through their existing automatic updater. Installing a trusted bootstrap build is required for that transition. The checksum-only route is available from this version onward. The Sovereign Intelligence campaign remains in progress.

@@ -208,9 +208,14 @@ impl EvolutionWorkspace {
         ui: &mut egui::Ui,
         mode: OperationalMode,
         snapshot: Option<&TelemetrySnapshot>,
+        engine_descriptor_present: bool,
     ) -> EvolutionEvents {
         let mut events = EvolutionEvents::default();
-        let gate = MaintenanceGate::evaluate(mode, snapshot);
+        let mut gate = MaintenanceGate::evaluate(mode, snapshot);
+        if engine_descriptor_present {
+            gate.safe_to_install = false;
+            gate.blockers.push("An engine endpoint is still registered. Stop the supervised engine and resolve outstanding execution before updating.".into());
+        }
 
         // Header bar
         ui.horizontal_wrapped(|ui| {
@@ -561,12 +566,16 @@ impl EvolutionWorkspace {
                             }),
                     );
                     ui.add_space(4.0);
-                    let can_apply = staged.auto_install_allowed() && gate.safe_to_install;
+                    let checksum_only = staged.checksum_install_allowed();
+                    let can_apply = cfg!(windows) && gate.safe_to_install && (staged.auto_install_allowed() || checksum_only);
+                    if checksum_only {
+                        ui.colored_label(AMBER, "Official GitHub package with matching SHA-256. Release signature is unavailable.");
+                    }
                     ui.horizontal_wrapped(|ui| {
                         let apply_btn = ui.add_enabled(
                             can_apply,
                             egui::Button::new(
-                                RichText::new("Apply Verified Update & Safe Restart").strong(),
+                                RichText::new(if checksum_only { "Approve checksum-only update and restart" } else { "Apply signed update and restart" }).strong(),
                             ),
                         );
                         if apply_btn.clicked() {
@@ -576,15 +585,13 @@ impl EvolutionWorkspace {
                                     &gate,
                                     &exe,
                                     &self.updates_root,
+                                    checksum_only,
                                 ) {
                                     Ok(script) => {
-                                        self.status_banner = Some((
-                                            true,
-                                            format!(
-                                                "Prepared verified restart handoff script at {}",
-                                                script.display()
-                                            ),
-                                        ));
+                                        match evolution::launch_restart_handoff(&script) {
+                                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                                            Err(error) => self.status_banner = Some((false, format!("Update could not start: {error:#}"))),
+                                        }
                                     }
                                     Err(err) => {
                                         self.status_banner = Some((
@@ -596,10 +603,10 @@ impl EvolutionWorkspace {
                                 self.diagnostics = evolution::load_diagnostics(&self.updates_root);
                             }
                         }
-                        if !staged.auto_install_allowed() {
+                        if !staged.auto_install_allowed() && !checksum_only {
                             ui.label(
                                 RichText::new(
-                                    "Auto-install remains disabled until signed provenance is configured; you may inspect and launch the SHA-256-verified staged file manually.",
+                                    "This package is ineligible for installation. Refresh releases and stage a complete official package.",
                                 )
                                 .small()
                                 .color(MUTED),

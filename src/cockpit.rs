@@ -1162,9 +1162,22 @@ impl Cockpit {
             return;
         }
         if self.workspace == Workspace::Evolution {
-            let events = self
-                .evolution
-                .show(ui, self.treasury.mode(), self.snapshot.as_deref());
+            let engine_descriptor_present = [
+                crate::treasury::TradingNetwork::Testnet,
+                crate::treasury::TradingNetwork::Mainnet,
+            ]
+            .iter()
+            .any(|network| {
+                let root = self.base_data_dir.join(network.slug()).join("engine");
+                crate::engine_ipc::descriptor_path(&root, &format!("leviathan-{}", network.slug()))
+                    .exists()
+            });
+            let events = self.evolution.show(
+                ui,
+                self.treasury.mode(),
+                self.snapshot.as_deref(),
+                engine_descriptor_present || self.pending_auto_activate.is_some(),
+            );
             if events.genesis_pulse {
                 self.research_changed_at[6] = Some(Instant::now());
             }

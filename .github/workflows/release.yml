@@ -45,6 +45,8 @@ jobs:
       - run: cargo audit
 
   windows-desktop:
+    env:
+      HYDRA_RELEASE_PUBLIC_KEY: ${{ vars.HYDRA_RELEASE_PUBLIC_KEY }}
     needs: [validate-tag]
     runs-on: windows-latest
     steps:
@@ -159,10 +161,29 @@ jobs:
         with:
           name: release-linux-package
           path: stage/linux
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release signing utility without credentials
+        run: cargo build --locked --example sign_release
+      - name: Sign standalone artifact using protected release credentials
+        shell: pwsh
+        env:
+          HYDRA_RELEASE_PUBLIC_KEY: ${{ vars.HYDRA_RELEASE_PUBLIC_KEY }}
+          HYDRA_RELEASE_SIGNING_KEY: ${{ secrets.HYDRA_RELEASE_SIGNING_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $public = ![string]::IsNullOrWhiteSpace($env:HYDRA_RELEASE_PUBLIC_KEY)
+          $private = ![string]::IsNullOrWhiteSpace($env:HYDRA_RELEASE_SIGNING_KEY)
+          if ($public -ne $private) { throw 'Configure both release signing credentials or neither' }
+          if ($public) {
+            New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+            & target/debug/examples/sign_release.exe ("${{ github.ref_name }}".TrimStart('v')) stage/win/HYDRA-Leviathan-Windows-x64.exe release-assets
+            if ($LASTEXITCODE -ne 0) { throw 'Release signing or self-verification failed' }
+          }
       - name: Assemble, verify, publish GitHub Release, and check public downloads
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          HYDRA_RELEASE_PUBLIC_KEY: ${{ vars.HYDRA_RELEASE_PUBLIC_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "${{ github.ref_name }}"
@@ -273,6 +294,10 @@ jobs:
           & gh @createArgs
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed for $tag" }
 
+          if (-not [string]::IsNullOrWhiteSpace($env:HYDRA_RELEASE_PUBLIC_KEY)) {
+            $assets += "$out/hydra-$version-signed-manifest.json", "$out/hydra-$version-signed-manifest.sig"
+          }
+
           # Upload each asset with retry handling against transient 5xx.
           foreach ($asset in $assets) {
             $uploaded = $false
@@ -308,6 +333,9 @@ jobs:
             }
           }
           $expectedNames = @($standaloneExe, $winZip, $linuxTar, $srcZip, $manifestFile, $sums, $linuxSums)
+          if (-not [string]::IsNullOrWhiteSpace($env:HYDRA_RELEASE_PUBLIC_KEY)) {
+            $expectedNames += "hydra-$version-signed-manifest.json", "hydra-$version-signed-manifest.sig"
+          }
           foreach ($n in $expectedNames) {
             $found = $pub.assets | Where-Object { $_.name -eq $n }
             if (-not $found) { throw "Published GitHub Release is missing asset: $n" }

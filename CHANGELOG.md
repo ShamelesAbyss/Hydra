@@ -1,3 +1,9 @@
+## 2.2.3 — Remove Operational Friction
+
+- Separate signed updates from explicit checksum-only installation for unsigned official GitHub packages.
+- Launch the Windows update handoff with checksum rechecks, atomic executable replacement and rollback on early startup failure.
+- Generate and self-verify signed release assets when a matching protected signing key and release public key are configured.
+
 ## 2.2.2 — Operational Awakening Hotfix
 
 - Report missing or malformed market constraints and refresh capital proposals after wallet discovery.
