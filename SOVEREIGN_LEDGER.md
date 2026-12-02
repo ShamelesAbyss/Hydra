@@ -130,3 +130,23 @@ All four jobs passed on main at `4372f58`.
   verify the preparation and activation transitions end to end in the
   Windows cockpit, and independently verify a new release. Unattended
   certification remains pending.
+
+The v2.2.4 Windows cockpit opened dormant on a fresh profile. Treasury's
+stacked operational cards were visible, the activation card opened Command
+Overview, and switching from Testnet to Mainnet exposed the distinct blocked
+readiness checks. The smoke used no wallet credentials or exchange orders.
+Tag v2.2.4 points to `3bb9fba`. GitHub must complete release verification
+before the executable and Evolution manifest are publicly available.
+
+### Main development after the v2.2.4 tag
+
+Prepare Mainnet starts missing historical and public-paper tasks. The paper
+task uses a separate SQLite session, public endpoints and a bounded run. It
+requires at least three committed cycles and a valid TrustStore record before
+reporting success. The ordinary Synapse session and its service are independent.
+The Testnet proof action still requires the owner's authorized Testnet vault.
+Research artifacts are named by network and configuration digest so a later
+rejected candidate cannot overwrite material already selected for deployment.
+Concurrent producers serialize TrustStore key initialization with a filesystem
+lock, then reuse the initialized key. Running historical and paper preparation
+together on a clean profile cannot replace the key used to MAC either record.

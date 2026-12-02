@@ -232,6 +232,19 @@ impl TrustStore {
             "evidence trust key absent; no trusted evidence exists"
         );
         Self::ensure_dir(&self.root)?;
+        let initialization_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.root.join("trust-init.lock"))
+            .context("open evidence trust initialization lock")?;
+        initialization_lock
+            .lock()
+            .context("lock evidence trust key initialization")?;
+        if path.is_file() {
+            return self.trust_key(false);
+        }
         let mut key = Vec::with_capacity(32);
         key.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
         key.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
@@ -573,6 +586,34 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_first_use_shares_one_trust_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(4);
+        let keys = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let store = TrustStore::at_root(directory.path().to_path_buf());
+                        start.wait();
+                        store.trust_key(true).unwrap()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert!(keys.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(
+            TrustStore::at_root(directory.path().to_path_buf())
+                .trust_key(false)
+                .unwrap(),
+            keys[0]
+        );
+    }
 
     fn hist_artifact(cfg: &str, ds: &str, eligible: bool) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({

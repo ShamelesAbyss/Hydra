@@ -34,6 +34,7 @@ pub enum TaskKind {
     AutonomousResearch,
     MarketDiscovery,
     TestnetQualification,
+    PublicPaperQualification,
 }
 
 impl TaskKind {
@@ -48,6 +49,7 @@ impl TaskKind {
             Self::AutonomousResearch => "Autonomous Strategy Research",
             Self::MarketDiscovery => "Wallet & Market Discovery",
             Self::TestnetQualification => "Testnet Functional Proof",
+            Self::PublicPaperQualification => "Public Paper Lifecycle",
         }
     }
 }
@@ -750,9 +752,15 @@ pub fn evaluate_dataset_autonomously(
 
     let (best_id, best_cfg, verdict, report_json) =
         best_eval.ok_or_else(|| anyhow!("no research candidates evaluated"))?;
-    let artifact_path = output_dir.join(format!("autonomous_strategy_{}.json", network.slug()));
-    std::fs::write(&artifact_path, serde_json::to_vec_pretty(&best_cfg)?)?;
     let config_sha3 = best_cfg.config_sha3()?;
+    let artifact_path = output_dir.join(format!(
+        "autonomous_strategy_{}_{config_sha3}.json",
+        network.slug()
+    ));
+    crate::treasury::write_atomic_restricted(
+        &artifact_path,
+        &serde_json::to_vec_pretty(&best_cfg)?,
+    )?;
 
     let holdout_return_pct = report_json["portfolio"]["metrics"]["net_return_pct"]
         .as_f64()

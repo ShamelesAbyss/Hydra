@@ -417,6 +417,8 @@ pub struct Cockpit {
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
     auto_testnet_proof_note: Option<String>,
+    auto_public_paper_rx: Option<Receiver<Result<String, String>>>,
+    auto_public_paper_note: Option<String>,
     pending_auto_activate: Option<(
         crate::treasury::TradingNetwork,
         crate::live_gate::MonitoredPilotLimits,
@@ -684,6 +686,8 @@ impl Cockpit {
             last_research_outcome: None,
             auto_testnet_proof_rx: None,
             auto_testnet_proof_note: None,
+            auto_public_paper_rx: None,
+            auto_public_paper_note: None,
             pending_auto_activate: None,
             boundaries_proposed_for_wallet: None,
             owner_pause_reason: "Paused by owner".into(),
@@ -1576,6 +1580,86 @@ impl Cockpit {
             .ok();
     }
 
+    fn start_auto_public_paper(&mut self, ctx: &egui::Context) {
+        if self.auto_public_paper_rx.is_some() {
+            return;
+        }
+        let handle = self.task_registry.register(
+            "auto-public-paper",
+            crate::autonomy::TaskKind::PublicPaperQualification,
+            "Collecting public-market paper lifecycle evidence",
+        );
+        let cfg_sha = self.treasury.selected_strategy_config_sha3();
+        let root = self
+            .base_data_dir
+            .join("mainnet")
+            .join("public-paper-qualification");
+        let (tx, rx) = mpsc::sync_channel(1);
+        let ctx = ctx.clone();
+        let task_on_spawn_error = handle.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("hydra-auto-public-paper".into())
+            .spawn(move || {
+                let result = (|| -> anyhow::Result<String> {
+                    let trust = crate::trusted_evidence::TrustStore::open_default()?;
+                    std::fs::create_dir_all(&root)?;
+                    let store = crate::paper_store::PaperStore::open(root.join("qualification.db"))?;
+                    let session = store.create_session(
+                        crate::paper_store::PaperSessionKind::PublicPaper,
+                        "Mainnet preparation (simulation)",
+                        crate::paper_pipeline::SynapsePipelineConfig::default(),
+                    )?;
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    let proof = runtime.block_on(crate::paper_service::run_paper_session_service(
+                        crate::paper_service::PaperServiceConfig {
+                            root,
+                            store,
+                            session_id: session.session_id,
+                            ws_url: crate::hunter_stream::HYPERLIQUID_PUBLIC_WS_URL.into(),
+                            info_url: crate::hunter::HYPERLIQUID_PUBLIC_INFO_URL.into(),
+                            tick_interval_s: 5,
+                            max_ticks: Some(12),
+                        },
+                        handle.cancel_flag.clone(),
+                    ))?;
+                    anyhow::ensure!(!handle.is_cancelled(), "Public paper preparation canceled");
+                    anyhow::ensure!(
+                        proof.cycle_count >= 3,
+                        "Public paper completed {} cycles. At least three are required.",
+                        proof.cycle_count
+                    );
+                    let binding = crate::trusted_evidence::DeploymentBinding::current(&cfg_sha);
+                    let paper = trust.latest_valid(
+                        crate::trusted_evidence::TrustedEvidenceKind::PublicPaperLifecycle,
+                        &binding,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    anyhow::ensure!(
+                        paper.satisfied,
+                        "Public paper stopped, but TrustStore did not verify its lifecycle evidence: {}",
+                        paper.reason
+                    );
+                    Ok(format!("Public paper evidence verified after {} cycles.", proof.cycle_count))
+                })()
+                .map_err(|error| crate::telemetry::redact_diagnostic(&format!("{error:#}")));
+                handle.finish(result.is_ok(), match &result {
+                    Ok(message) | Err(message) => message.clone(),
+                });
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            })
+        {
+            let message = format!("Could not start public paper preparation: {error}");
+            task_on_spawn_error.finish(false, message.clone());
+            self.auto_public_paper_note = Some(message);
+            return;
+        }
+        self.auto_public_paper_rx = Some(rx);
+        self.auto_public_paper_note = None;
+    }
+
     fn start_auto_testnet_proof(&mut self, ctx: &egui::Context) {
         if self.auto_testnet_proof_rx.is_some() {
             return;
@@ -1692,6 +1776,22 @@ impl Cockpit {
                         self.engine_ipc_notice = Some(format!("Autonomous research stopped: {e}"));
                     }
                 }
+            }
+        }
+        if let Some(rx) = self.auto_public_paper_rx.as_ref() {
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                    "Public paper worker stopped before reporting a result.".into(),
+                )),
+            };
+            if let Some(result) = result {
+                self.auto_public_paper_rx = None;
+                self.treasury.invalidate_trusted_cache();
+                self.auto_public_paper_note = Some(match result {
+                    Ok(message) | Err(message) => message,
+                });
             }
         }
         if let Some(rx) = self.auto_testnet_proof_rx.as_ref() {
@@ -2210,10 +2310,15 @@ impl Cockpit {
             if !treasury_ok && ui.button("Open selected network Treasury").clicked() {
                 self.open_workspace(Workspace::Treasury);
             }
+            use crate::trusted_evidence::TrustedEvidenceKind;
+            let evidence_missing = |kind| {
+                !trusted.statuses.iter().any(|status| status.kind == kind && status.satisfied)
+            };
+            let historical_missing = evidence_missing(TrustedEvidenceKind::HistoricalOosQualification);
+            let paper_missing = evidence_missing(TrustedEvidenceKind::PublicPaperLifecycle);
             if self.selected_network.is_mainnet() {
                 ui.label("Restricted Mainnet sessions require current strategy, paper lifecycle and Testnet evidence. Unattended Mainnet certification is a separate gate.");
                 for status in &trusted.statuses {
-                    use crate::trusted_evidence::TrustedEvidenceKind;
                     let (label, next_action) = match status.kind {
                         TrustedEvidenceKind::HistoricalOosQualification => (
                             "Historical strategy",
@@ -2221,7 +2326,7 @@ impl Cockpit {
                         ),
                         TrustedEvidenceKind::PublicPaperLifecycle => (
                             "Public paper lifecycle",
-                            "Start the Synapse public-market paper service below, let it commit at least three cycles, then stop it cleanly.",
+                            "Prepare Mainnet collects and verifies this evidence using public market data.",
                         ),
                         TrustedEvidenceKind::TestnetExecutionProof => (
                             "Testnet execution",
@@ -2237,19 +2342,28 @@ impl Cockpit {
                         ui.label(RichText::new(next_action).small().color(AMBER));
                     }
                 }
+                if let Some(note) = &self.auto_public_paper_note {
+                    ui.label(note);
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 if self.selected_network.is_mainnet()
                     && ui
                         .add_enabled(
-                            self.auto_research_rx.is_none(),
+                            (historical_missing && self.auto_research_rx.is_none())
+                                || (paper_missing && self.auto_public_paper_rx.is_none()),
                             egui::Button::new("Prepare Mainnet"),
                         )
-                        .on_disabled_hover_text("Historical qualification is running. Check Active Tasks for progress.")
+                        .on_disabled_hover_text("Historical and paper preparation are complete or running. Check Active Tasks or the Testnet requirement above.")
                         .clicked()
                 {
                     self.maybe_auto_propose_limits(false);
-                    self.start_autonomous_research(ui.ctx());
+                    if historical_missing {
+                        self.start_autonomous_research(ui.ctx());
+                    }
+                    if paper_missing {
+                        self.start_auto_public_paper(ui.ctx());
+                    }
                 }
                 if self.engine_ipc_state.is_none()
                     && ui.button("Start Safe Observation").clicked()
