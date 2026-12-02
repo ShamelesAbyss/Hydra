@@ -1937,7 +1937,13 @@ impl Cockpit {
             return;
         }
         self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
-        self.start_autonomous_research(ctx, false, self.strategy_scope_in_use());
+        if !self
+            .engine_ipc_state
+            .as_ref()
+            .is_some_and(|state| state.pilot_active)
+        {
+            self.start_autonomous_research(ctx, false, self.strategy_scope_in_use());
+        }
         if self.selected_network.is_mainnet()
             && self
                 .treasury
@@ -2673,9 +2679,9 @@ impl Cockpit {
                     );
                 }
                 if ui
-                    .button("Stop Nonessential Background Tasks")
+                    .button("Stop Cockpit Background Tasks")
                     .on_hover_text(
-                        "Stops autonomous research & discovery threads immediately without interrupting engine execution or protective stops",
+                        "Stops the cockpit's nonessential tasks and recurring preparation. Supervised research follows the engine grant.",
                     )
                     .clicked()
                 {

@@ -219,3 +219,11 @@ a valid $10 order with an estimated fee and rejects insufficient headroom.
 Pending startup consent expires after 90 seconds without a ready supervised
 worker, and a failed spawn clears it immediately. A retry requires review
 of the current scope before dispatch.
+
+After the v2.2.5 tag, the supervised worker gained a separate shadow research
+schedule. It uses public data and the worker's configured network and symbols,
+and leaves output under the worker root. It runs while a grant is active even
+after the cockpit closes. Lost supervision, suspension, grant expiry or slow
+engine ticks signal cancellation. The worker does not publish qualification
+evidence or deploy its shadow candidate. The cockpit handles preparation before
+activation and avoids launching a duplicate periodic research cycle during a grant.

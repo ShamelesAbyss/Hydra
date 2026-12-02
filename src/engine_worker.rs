@@ -290,6 +290,7 @@ pub async fn run_headless_engine_worker_with_venues(
     } else {
         worker_cfg.symbols.clone()
     };
+    let research_symbols = symbols.clone();
 
     let mut engine = Engine::new_with_venues_scoped(
         cfg,
@@ -438,10 +439,15 @@ pub async fn run_headless_engine_worker_with_venues(
         }
     }
 
-    let mut ipc_server = EngineIpcServer::start_with_authority(&worker_cfg.root, authority)?;
+    let mut ipc_server =
+        EngineIpcServer::start_with_authority(&worker_cfg.root, authority.clone())?;
 
     let poll_ms = worker_cfg.poll_interval_ms.clamp(200, 30_000);
     let mut tick: u64 = 0;
+    let interval = Duration::from_secs(15 * 60);
+    let mut next_research = tokio::time::Instant::now() + interval;
+    let research_cancel = Arc::new(AtomicBool::new(false));
+    let mut research_job: Option<std::thread::JoinHandle<()>> = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -456,6 +462,65 @@ pub async fn run_headless_engine_worker_with_venues(
                 break;
             }
         }
+        if worker_cfg.pilot_capable {
+            let status = authority.snapshot();
+            let active = authority
+                .pilot
+                .snapshot()
+                .is_some_and(|grant| grant.is_active_at(Utc::now().timestamp_millis()))
+                && status.supervisor_alive
+                && !status.emergency_suspended;
+            if !active {
+                research_cancel.store(true, Ordering::Relaxed);
+                next_research = tokio::time::Instant::now() + interval;
+            }
+            if status.tick_latency_ms >= poll_ms {
+                research_cancel.store(true, Ordering::Relaxed);
+            }
+            if research_job.as_ref().is_some_and(|job| job.is_finished()) {
+                if let Some(job) = research_job.take() {
+                    let _ = job.join();
+                }
+            }
+            if active
+                && research_job.is_none()
+                && status.tick_latency_ms < poll_ms
+                && tokio::time::Instant::now() >= next_research
+            {
+                next_research = tokio::time::Instant::now() + interval;
+                research_cancel.store(false, Ordering::Relaxed);
+                let cancel = research_cancel.clone();
+                let network = worker_cfg.network;
+                let symbols = research_symbols.clone();
+                let path = worker_cfg.root.join("shadow-research");
+                let research_authority = authority.clone();
+                research_job = std::thread::Builder::new()
+                    .name("hydra-worker-shadow-research".into())
+                    .spawn(move || {
+                        let result = crate::autonomy::run_autonomous_research_cycle(
+                            network, &symbols, &path, None, &cancel, None,
+                        );
+                        let reason = match result {
+                            Ok(outcome) => {
+                                format!("Candidate evaluated in shadow. {}", outcome.explanation)
+                            }
+                            Err(error) => {
+                                crate::telemetry::redact_diagnostic(&format!("{error:#}"))
+                            }
+                        };
+                        research_authority.record_decision(
+                            crate::engine_ipc::DecisionExplanation {
+                                timestamp_ms: Utc::now().timestamp_millis(),
+                                symbol: String::new(),
+                                strategy: "Shadow research".into(),
+                                outcome: "Research cycle ended".into(),
+                                reason,
+                            },
+                        );
+                    })
+                    .ok();
+            }
+        }
         let waited_step = Duration::from_millis(50);
         let target = Duration::from_millis(poll_ms);
         let mut elapsed = Duration::ZERO;
@@ -464,6 +529,7 @@ pub async fn run_headless_engine_worker_with_venues(
             elapsed += waited_step;
         }
     }
+    research_cancel.store(true, Ordering::Relaxed);
     ipc_server.stop();
     let _ = Decimal::ZERO;
     Ok(tick)
