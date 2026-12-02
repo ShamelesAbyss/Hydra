@@ -2551,7 +2551,7 @@ impl Engine {
                 None => (px_dec, raw_qty),
             };
             let rounded_notional = (final_px_dec * final_qty_dec).round_dp(6);
-            let est_fee = (rounded_notional * Decimal::new(5, 4)).round_dp(6);
+            let est_fee = crate::execution_recovery::estimated_entry_fee_usd(rounded_notional);
             let post_fee_notional = rounded_notional + est_fee;
 
             let avail_collateral = latest_evidence

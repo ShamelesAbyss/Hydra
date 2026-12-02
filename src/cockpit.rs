@@ -1509,44 +1509,33 @@ impl Cockpit {
         let Some(available_capital) = self.treasury.discovered_available_capital_usd() else {
             return;
         };
-        let instruments = self.treasury.discovered_instruments();
-        if instruments.is_empty() {
+        let Some(discovery) = self.treasury.wallet_discovery() else {
             return;
-        }
-        // Cache the evidence and strategy, not just the account address.
+        };
         let tag = format!(
-            "{}:{}:{}:{:?}:{}",
+            "{}:{}:{}",
             self.selected_network.slug(),
             prof.dedicated_wallet_address,
             available_capital.normalize(),
-            instruments,
-            self.pilot_strategy_id_input
         );
         if !force && self.boundaries_proposed_for_wallet.as_deref() == Some(tag.as_str()) {
             return;
         }
-        let inst: std::collections::BTreeSet<String> = instruments.into_iter().take(4).collect();
-        match crate::treasury::propose_financial_boundaries(
-            self.selected_network,
-            &prof.dedicated_wallet_address,
-            available_capital,
-            inst,
-            &self.pilot_strategy_id_input,
-        ) {
-            Ok(lim) => {
-                self.apply_proposed_limits(&lim);
-                self.boundaries_proposed_for_wallet = Some(tag);
-                self.engine_ipc_notice = Some(format!(
-                    "Auto-proposed conservative {} boundaries from ${:.2} USD available capital.",
-                    self.selected_network.label(),
-                    available_capital
-                ));
+        self.boundaries_proposed_for_wallet = Some(tag);
+        self.pilot_approved_scope = None;
+        let proposal = match discovery.suggested_pilot_limits(&self.pilot_strategy_id_input) {
+            Ok(proposal) => proposal,
+            Err(error) => {
+                self.pilot_symbols_csv.clear();
+                self.engine_ipc_notice = Some(error.to_string());
+                return;
             }
-            Err(e) => {
-                self.boundaries_proposed_for_wallet = Some(tag);
-                self.engine_ipc_notice = Some(format!("Boundary proposal note: {e}"));
-            }
-        }
+        };
+        self.apply_proposed_limits(&proposal);
+        self.engine_ipc_notice = Some(format!(
+            "Suggested {} limits from ${:.2} available capital and markets that fit at discovery prices.",
+            self.selected_network.label(), available_capital
+        ));
     }
 
     fn start_autonomous_research(&mut self, ctx: &egui::Context, reuse_saved: bool, shadow: bool) {
@@ -2429,6 +2418,9 @@ impl Cockpit {
                     wallet.account_equity_usd,
                     self.treasury.discovered_instrument_count(),
                 ));
+                if self.pilot_symbols_csv.trim().is_empty() {
+                    ui.colored_label(AMBER, "Hydra found no market that fits the suggested order limit and its market-quality checks.");
+                }
             }
             ui.label(if treasury_ok {
                 "Treasury verified and authorized for the selected network."

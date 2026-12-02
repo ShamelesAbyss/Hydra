@@ -982,7 +982,7 @@ pub struct DiscoveredInstrument {
     pub symbol: String,
     pub sz_decimals: u8,
     pub max_leverage: u32,
-    pub mark_px: Option<f64>,
+    pub mark_px: Option<Decimal>,
     pub funding_bps_1h: Option<f64>,
 }
 
@@ -992,6 +992,74 @@ pub struct WalletDiscoverySnapshot {
     pub network: TradingNetwork,
     pub verification: HyperliquidVerification,
     pub instruments: Vec<DiscoveredInstrument>,
+    #[serde(default)]
+    pub ranked_symbols: Vec<String>,
+}
+
+impl WalletDiscoverySnapshot {
+    pub fn suggested_pilot_limits(
+        &self,
+        strategy_id: &str,
+    ) -> Result<crate::live_gate::MonitoredPilotLimits> {
+        let available_capital = self
+            .verification
+            .account_equity_usd
+            .min(self.verification.withdrawable_collateral_usd);
+        let mut proposal = propose_financial_boundaries(
+            self.network,
+            &self.verification.dedicated_wallet_address,
+            available_capital,
+            Default::default(),
+            strategy_id,
+        )?;
+        let minimum = Decimal::TEN;
+        if self.network.is_mainnet() && proposal.max_allocated_capital_usd == minimum {
+            let minimum_with_fee = (minimum
+                + crate::execution_recovery::estimated_entry_fee_usd(minimum))
+            .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToPositiveInfinity);
+            if available_capital >= minimum_with_fee {
+                proposal.max_allocated_capital_usd = minimum_with_fee;
+                proposal.max_order_notional_usd = minimum_with_fee;
+                proposal.max_position_notional_usd = Some(minimum_with_fee);
+                proposal.max_aggregate_exposure_usd = minimum_with_fee;
+            }
+        }
+        proposal.allowed_instruments = self.affordable_symbols(proposal.max_order_notional_usd);
+        ensure!(!proposal.allowed_instruments.is_empty(),
+            "No ranked market fits the ${:.2} order limit at the observed price and lot size, including estimated entry fees.",
+            proposal.max_order_notional_usd);
+        proposal.validate()?;
+        Ok(proposal)
+    }
+
+    /// Indicative affordability at discovery marks. Execution still validates
+    /// the actual order price, quantity, collateral and fees independently.
+    fn affordable_symbols(&self, max_notional: Decimal) -> std::collections::BTreeSet<String> {
+        let minimum = Decimal::from(10u32);
+        self.ranked_symbols
+            .iter()
+            .filter_map(|symbol| {
+                let instrument = self
+                    .instruments
+                    .iter()
+                    .find(|market| market.symbol == *symbol)?;
+                let mark = instrument.mark_px?;
+                let lot_notional =
+                    mark.checked_mul(Decimal::new(1, u32::from(instrument.sz_decimals)))?;
+                if lot_notional <= Decimal::ZERO {
+                    return None;
+                }
+                let minimum_order = minimum
+                    .checked_div(lot_notional)?
+                    .ceil()
+                    .checked_mul(lot_notional)?;
+                let with_fee = minimum_order
+                    + crate::execution_recovery::estimated_entry_fee_usd(minimum_order);
+                (with_fee <= max_notional).then(|| symbol.clone())
+            })
+            .take(4)
+            .collect()
+    }
 }
 
 /// Automatically discover account collateral, position state, and liquid instrument metadata
@@ -1018,17 +1086,20 @@ pub fn verify_wallet_at_endpoint(
         .enable_all()
         .build()
         .context("create bounded Hyperliquid discovery runtime")?;
-    let instruments = rt
+    let (instruments, ranked_symbols) = rt
         .block_on(discover_instruments_async(info_url))
         .context("Wallet recognized, but perpetual market discovery failed on the selected network. Retry verification before preparing activation")?;
     Ok(WalletDiscoverySnapshot {
         network,
         verification,
         instruments,
+        ranked_symbols,
     })
 }
 
-async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInstrument>> {
+async fn discover_instruments_async(
+    info_url: &str,
+) -> Result<(Vec<DiscoveredInstrument>, Vec<String>)> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -1048,7 +1119,28 @@ async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInst
         bytes.len() <= MAX_INFO_RESPONSE_BYTES * 2,
         "metaAndAssetCtxs response too large"
     );
-    parse_perpetual_instruments(&bytes)
+    parse_ranked_perpetual_instruments(&bytes)
+}
+
+fn parse_ranked_perpetual_instruments(
+    bytes: &[u8],
+) -> Result<(Vec<DiscoveredInstrument>, Vec<String>)> {
+    let instruments = parse_perpetual_instruments(bytes)?;
+    let observations = crate::hunter::parse_hyperliquid_meta_and_ctxs(bytes)?;
+    let report = crate::hunter::evaluate_public_markets(
+        "wallet discovery",
+        &observations,
+        &crate::hunter::PublicHunterPolicy::default(),
+        &[],
+        &Default::default(),
+    )?;
+    let ranked_symbols = report
+        .ranked
+        .into_iter()
+        .filter(|market| market.eligible)
+        .map(|market| market.observation.symbol)
+        .collect();
+    Ok((instruments, ranked_symbols))
 }
 
 fn parse_perpetual_instruments(bytes: &[u8]) -> Result<Vec<DiscoveredInstrument>> {
@@ -1090,8 +1182,8 @@ fn parse_perpetual_instruments(bytes: &[u8]) -> Result<Vec<DiscoveredInstrument>
         let mark_px = ctx
             .and_then(|c| c.get("markPx"))
             .and_then(|v| v.as_str())
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0);
+            .and_then(|s| s.parse::<Decimal>().ok())
+            .filter(|v| *v > Decimal::ZERO);
         let funding_bps_1h = ctx
             .and_then(|c| c.get("funding"))
             .and_then(|v| v.as_str())
@@ -2294,7 +2386,47 @@ mod tests {
 
 #[cfg(test)]
 mod discovery_constraint_tests {
-    use super::parse_perpetual_instruments;
+    use super::*;
+
+    #[test]
+    fn ranked_market_must_fit_the_small_wallet_order_ceiling_after_lot_rounding() {
+        let available = Decimal::new(1988, 2);
+        let wallet = "0x1111111111111111111111111111111111111111";
+        let response = br#"[
+            {"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40},{"name":"ETH","szDecimals":4,"maxLeverage":20},{"name":"SOL","szDecimals":2,"maxLeverage":20}]},
+            [{"markPx":"105000","dayNtlVlm":"500000000","openInterest":"3000","funding":"0","impactPxs":["104999","105001"]},
+             {"markPx":"2000","dayNtlVlm":"120000000","openInterest":"60000","funding":"0","impactPxs":["1999.9","2000.1"]},
+             {"markPx":"150","dayNtlVlm":"1000","openInterest":"3000","funding":"0","impactPxs":["149.99","150.01"]}]
+        ]"#;
+        let (instruments, ranked_symbols) = parse_ranked_perpetual_instruments(response).unwrap();
+        assert_eq!(ranked_symbols, ["BTC", "ETH"]);
+        let snapshot = WalletDiscoverySnapshot {
+            network: TradingNetwork::Mainnet,
+            verification: HyperliquidVerification {
+                verified_at: String::new(),
+                endpoint: String::new(),
+                dedicated_wallet_address: wallet.into(),
+                derived_signer_address: wallet.into(),
+                signer_relationship: SignerRelationship::MasterWallet,
+                account_mode: String::new(),
+                account_equity_usd: available,
+                withdrawable_collateral_usd: available,
+                margin_used_usd: Decimal::ZERO,
+                open_positions_count: 0,
+                unrealized_pnl_usd: Decimal::ZERO,
+                latency_ms: 0,
+                diagnostics: vec![],
+            },
+            instruments,
+            ranked_symbols,
+        };
+        let limits = snapshot.suggested_pilot_limits("").unwrap();
+        assert_eq!(limits.max_leverage, Decimal::ONE);
+        assert_eq!(limits.max_order_notional_usd, Decimal::new(1001, 2));
+        assert_eq!(limits.max_session_loss_usd, Decimal::new(50, 2));
+        assert_eq!(limits.allowed_instruments, ["ETH".into()].into());
+        assert!(snapshot.affordable_symbols(Decimal::TEN).is_empty());
+    }
 
     #[test]
     fn rejects_empty_misaligned_or_incomplete_market_metadata() {

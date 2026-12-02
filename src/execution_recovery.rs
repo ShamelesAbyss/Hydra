@@ -36,6 +36,10 @@ pub struct InstrumentOrderConstraints {
     pub max_leverage: Decimal,
 }
 
+pub(crate) fn estimated_entry_fee_usd(notional: Decimal) -> Decimal {
+    (notional * Decimal::new(5, 4)).round_dp(6)
+}
+
 impl InstrumentOrderConstraints {
     /// Rounds price/quantity conservatively to valid exchange tick/lot steps and verifies
     /// minimum notional & leverage ceilings.

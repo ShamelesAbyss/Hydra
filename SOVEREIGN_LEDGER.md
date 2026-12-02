@@ -196,3 +196,15 @@ minimum-notional checks. The checks themselves are unchanged.
 Clean-profile Windows GUI smoke showed Awaken opening wallet setup while
 remaining dormant, the next research check in Command Overview, and emergency
 suspension clearing that countdown. No credential or exchange probe was used.
+
+Treasury now passes its public discovery payload through HUNTER's market
+ranking. The suggested scope takes up to four eligible markets whose smallest
+valid lot multiple reaches the minimum and fits the existing order ceiling at
+the discovery mark including estimated entry fees. For the smallest Mainnet
+envelope, the suggestion reserves one cent for that fee when collateral allows.
+Leverage and loss limits stay fixed. An empty result leaves the scope empty and
+explains why.
+The screen uses decimal venue marks and size precision. Final execution still
+checks the actual order price, quantity, fees, collateral and risk controls.
+The offline $19.88 fixture exercises a market that fits at 1x and a market
+whose next lot exceeds the order cap.

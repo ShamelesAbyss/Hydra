@@ -259,17 +259,8 @@ impl TreasuryWorkspace {
             .map(|v| v.account_equity_usd.min(v.withdrawable_collateral_usd))
     }
 
-    pub fn discovered_instruments(&self) -> Vec<String> {
-        self.last_discovery
-            .as_ref()
-            .map(|d| {
-                d.instruments
-                    .iter()
-                    .take(6)
-                    .map(|i| i.symbol.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
+    pub fn wallet_discovery(&self) -> Option<&WalletDiscoverySnapshot> {
+        self.last_discovery.as_ref()
     }
 
     pub fn discovered_instrument_count(&self) -> usize {
