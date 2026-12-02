@@ -1137,6 +1137,18 @@ impl Cockpit {
             if events.offering_illuminated {
                 self.offering_pulse_at = Some(Instant::now());
             }
+            if events.emergency_suspended {
+                self.pending_auto_activate = None;
+                self.send_engine_ipc_command(
+                    crate::engine_ipc::EngineControlCommand::EmergencySuspend {
+                        reason: "Treasury workspace emergency suspension".into(),
+                    },
+                );
+            }
+            if events.open_activation {
+                self.open_workspace(Workspace::Overview);
+                self.target_details_height = self.target_details_height.max(460.0);
+            }
             return;
         }
         if self.workspace == Workspace::Evolution {
@@ -1186,6 +1198,9 @@ impl Cockpit {
             ui.heading(RichText::new(HEADS[index].0).color(HEADS[index].2));
             self.research.show(ui, index == 6);
             return;
+        }
+        if self.workspace == Workspace::Overview {
+            self.engine_ipc_panel(ui);
         }
         let Some(data) = self.snapshot.clone() else {
             if self.workspace == Workspace::Overview {
@@ -1378,7 +1393,6 @@ impl Cockpit {
             );
         }
         ui.add_space(8.0);
-        self.engine_ipc_panel(ui);
         ui.add_space(12.0);
         self.synapse_section(ui);
         ui.add_space(12.0);

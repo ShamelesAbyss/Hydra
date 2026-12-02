@@ -42,6 +42,7 @@ pub struct TreasuryEvents {
     pub offering_illuminated: bool,
     /// True when emergency suspension was triggered this frame.
     pub emergency_suspended: bool,
+    pub open_activation: bool,
 }
 
 pub struct TreasuryWorkspace {
@@ -1215,7 +1216,7 @@ impl TreasuryWorkspace {
             for mode in OperationalMode::ALL {
                 let selected = self.mode == mode;
                 let color = mode_color(mode);
-                let locked = mode == OperationalMode::Awakened && !readiness.can_awaken;
+                let opens_activation = mode == OperationalMode::Awakened;
                 let resp = egui::Frame::new()
                     .fill(if selected {
                         Color32::from_rgb(24, 20, 42)
@@ -1236,11 +1237,11 @@ impl TreasuryWorkspace {
                         ui.set_min_width(175.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(mode.label()).monospace().strong().color(color));
-                            if locked {
-                                badge(ui, "GATED", GOLD);
+                            if opens_activation {
+                                badge(ui, "OPEN ACTIVATION", GOLD);
                             }
                         });
-                        ui.label(RichText::new(mode.summary()).small().color(MUTED));
+                        ui.label(RichText::new(if opens_activation { "Review limits and supervised engine readiness" } else { mode.summary() }).small().color(MUTED));
                     });
                 let click = ui.interact(
                     resp.response.rect,
@@ -1259,10 +1260,8 @@ impl TreasuryWorkspace {
                             "Clear Emergency Suspension explicitly before leaving SUSPENDED mode."
                                 .into(),
                         );
-                    } else if mode == OperationalMode::Awakened && !readiness.can_awaken {
-                        self.mode_notice = Some(
-                            "AWAKENED refused: all Treasury, risk, and unattended certification gates must pass before live operation can be authorized.".into(),
-                        );
+                    } else if opens_activation {
+                        events.open_activation = true;
                     } else {
                         self.mode = mode;
                         self.mode_notice = Some(format!(

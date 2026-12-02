@@ -1,0 +1,18 @@
+# Sovereign Intelligence development ledger
+
+| Phase | Progress | Remaining acceptance |
+|---|---|---|
+| A | Treasury rejects failed or incomplete market discovery and refreshes boundary proposals. Treasury routes Awakening to the existing supervised control panel, available without local history. | Verify the complete Windows onboarding and activation walkthrough, bind approval to the canonical configuration and validate startup and emergency queue behavior. |
+| B | Existing engine, Testnet grant and settlement paths provide the integration baseline. | Validate ranking and sizing against account and market evidence. Demonstrate authorized Testnet lifecycle, protection, recovery and settlement. |
+| C | Existing research, shadow policies and risk controls provide the baseline. | Validate strategy parity, bounded directional inventory and capital preservation against independent data. |
+| D | Public-wallet reconstruction remains a research requirement. | Implement provenance-aware reconstruction and independent hypothesis validation in ORACLE and GENESIS. |
+| E | Prior v2.2.1 release and memorial remain preserved. | Run sustained desktop and offline integration drills, verify exchange evidence separately, then build, check and publish release artifacts. |
+
+Checkpoint f4bd176 passed the focused market-metadata regression, the seven prior
+Treasury tests, a Windows WGPU compile check, and memorial/distribution checks.
+
+Next inspect the launch and authorization path in the control panel and the worker
+acknowledgment path. Exercise a local test from an empty-history cockpit through
+wallet discovery, owner review and supervised activation. Track actual Testnet
+evidence separately from fixtures. Development does not use owner credentials or
+submit real-money orders.
