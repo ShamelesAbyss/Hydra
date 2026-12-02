@@ -170,3 +170,16 @@ saved configuration qualifies, preparation starts a fresh research run.
 The preparation panel also opens the isolated Testnet proof controls without
 starting a probe or changing a grant. The saved-strategy test passes for a
 current record and refuses the same configuration after revocation.
+
+### v2.2.5 cockpit integration
+
+The main cockpit uses one Awaken Leviathan control for available preparation
+and explicitly authorized startup. Preparation invokes read-only wallet
+discovery and starts missing Mainnet historical and paper tasks independently.
+The cockpit displays verified collateral, equity and the full discovery count,
+with the session approval next to preparation. The existing digest-bound
+consent, recovery and Watchdog checks still govern grant dispatch.
+
+Remaining acceptance includes continuous research scheduling, affordable
+market sizing against venue precision, and the full Windows operational
+lifecycle. Testnet exchange evidence requires an authorized sandbox wallet.

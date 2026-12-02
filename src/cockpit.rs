@@ -2355,6 +2355,14 @@ impl Cockpit {
 
             ui.separator();
             section_title(ui, "PREPARE LEVIATHAN", CYAN);
+            if let Some(wallet) = self.treasury.verification() {
+                ui.label(format!(
+                    "Available collateral: ${:.2} · Account equity: ${:.2} · Markets discovered: {}",
+                    wallet.withdrawable_collateral_usd,
+                    wallet.account_equity_usd,
+                    self.treasury.discovered_instrument_count(),
+                ));
+            }
             ui.label(if treasury_ok {
                 "Treasury verified and authorized for the selected network."
             } else {
@@ -2362,6 +2370,26 @@ impl Cockpit {
             });
             if !treasury_ok && ui.button("Open selected network Treasury").clicked() {
                 self.open_workspace(Workspace::Treasury);
+            }
+            if treasury_ok {
+                if let (Ok(limits), Some(risk)) = (&built_limits, &reviewed_risk) {
+                    let consent = if self.selected_network.is_testnet() {
+                        crate::live_gate::autonomous_testnet_consent_text(limits)
+                    } else {
+                        crate::live_gate::restricted_pilot_consent_text(limits)
+                    };
+                    ui.collapsing("Review and approve this session's financial limits", |ui| {
+                        ui.label(&consent);
+                        if ui.button("Approve these session boundaries").clicked() {
+                            self.pilot_approved_scope = Some((
+                                consent,
+                                cfg_sha.clone(),
+                                risk.clone(),
+                                limits.clone(),
+                            ));
+                        }
+                    });
+                }
             }
             use crate::trusted_evidence::TrustedEvidenceKind;
             let evidence_missing = |kind| {
@@ -2375,11 +2403,11 @@ impl Cockpit {
                     let (label, next_action) = match status.kind {
                         TrustedEvidenceKind::HistoricalOosQualification => (
                             "Historical strategy",
-                            "Prepare Mainnet restores a valid saved strategy or runs the historical laboratory.",
+                            "Awaken Leviathan restores a valid saved strategy or runs the historical laboratory.",
                         ),
                         TrustedEvidenceKind::PublicPaperLifecycle => (
                             "Public paper lifecycle",
-                            "Prepare Mainnet collects and verifies this evidence using public market data.",
+                            "Awaken Leviathan collects and verifies this evidence using public market data.",
                         ),
                         TrustedEvidenceKind::TestnetExecutionProof => (
                             "Testnet execution",
@@ -2406,24 +2434,6 @@ impl Cockpit {
                 }
             }
             ui.horizontal_wrapped(|ui| {
-                if self.selected_network.is_mainnet()
-                    && ui
-                        .add_enabled(
-                            (historical_missing && self.auto_research_rx.is_none())
-                                || (paper_missing && self.auto_public_paper_rx.is_none()),
-                            egui::Button::new("Prepare Mainnet"),
-                        )
-                        .on_disabled_hover_text("Historical and paper preparation are complete or running. Check Active Tasks or the Testnet requirement above.")
-                        .clicked()
-                {
-                    self.maybe_auto_propose_limits(false);
-                    if historical_missing {
-                        self.start_autonomous_research(ui.ctx());
-                    }
-                    if paper_missing {
-                        self.start_auto_public_paper(ui.ctx());
-                    }
-                }
                 if self.engine_ipc_state.is_none()
                     && ui.button("Start Safe Observation").clicked()
                 {
@@ -2436,11 +2446,16 @@ impl Cockpit {
             ui.horizontal_wrapped(|ui| {
                 let start_label = if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {
                     format!("Leviathan Active ({})", self.selected_network.label())
-                } else if self.selected_network.is_testnet() {
-                    "Activate Testnet Sandbox".into()
                 } else {
-                    "Activate Restricted Mainnet Pilot".into()
+                    "AWAKEN LEVIATHAN".into()
                 };
+                let can_prepare = !self.treasury.is_suspended()
+                    && !self.engine_ipc_state.as_ref().is_some_and(|state| state.pilot_active)
+                    && self.pending_auto_activate.is_none()
+                    && ((!self.treasury.is_venue_verified() && !self.treasury.verifying())
+                        || (self.selected_network.is_mainnet()
+                            && ((historical_missing && self.auto_research_rx.is_none())
+                                || (paper_missing && self.auto_public_paper_rx.is_none()))));
                 let worker_compatible = self.engine_ipc_state.as_ref().is_none_or(|state| {
                     state.ok
                         && !state.emergency_suspended
@@ -2494,14 +2509,32 @@ impl Cockpit {
                 };
                 if ui
                     .add_enabled(
-                        can_start_click,
+                        can_start_click || can_prepare,
                         egui::Button::new(RichText::new(start_label).strong().color(EMERALD)),
                     )
                     .on_disabled_hover_text(&start_block_hint)
-                    .on_hover_text(&start_block_hint)
+                    .on_hover_text(if can_prepare && !can_start_click {
+                        "Start available preparation. Trading requires separate approval of the current session boundaries."
+                    } else {
+                        &start_block_hint
+                    })
                     .clicked()
                 {
-                    if let Ok(lim) = built_limits.clone() {
+                    if !can_start_click {
+                        if !self.treasury.is_wallet_configured() {
+                            self.open_workspace(Workspace::Treasury);
+                        } else if !self.treasury.is_venue_verified() {
+                            self.treasury.trigger_active_wallet_discovery(ui.ctx());
+                        }
+                        if self.selected_network.is_mainnet() {
+                            if historical_missing {
+                                self.start_autonomous_research(ui.ctx());
+                            }
+                            if paper_missing {
+                                self.start_auto_public_paper(ui.ctx());
+                            }
+                        }
+                    } else if let Ok(lim) = built_limits.clone() {
                         let Some((consent, approved_config, approved_risk, _)) = self.pilot_approved_scope.take() else { return; };
                         let sup_ready = self
                             .engine_ipc_state
@@ -2788,9 +2821,6 @@ impl Cockpit {
                             if let Some(risk) = &reviewed_risk {
                                 ui.label(format!("Strategy digest: {cfg_sha}"));
                                 ui.label(format!("Risk policy digest: {risk}"));
-                                if ui.button("Approve these session boundaries").clicked() {
-                                    self.pilot_approved_scope = Some((required_consent, cfg_sha.clone(), risk.clone(), limits.clone()));
-                                }
                             }
 
                         }

@@ -272,6 +272,12 @@ impl TreasuryWorkspace {
             .unwrap_or_default()
     }
 
+    pub fn discovered_instrument_count(&self) -> usize {
+        self.last_discovery
+            .as_ref()
+            .map_or(0, |discovery| discovery.instruments.len())
+    }
+
     pub fn trigger_active_wallet_discovery(&mut self, ctx: &egui::Context) {
         if let Some(p) = self.profile.clone() {
             if self.verify_rx.is_none() {
