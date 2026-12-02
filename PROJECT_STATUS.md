@@ -1,6 +1,6 @@
 # HYDRA — Project Leviathan engineering handoff
 
-The v2.2.5 candidate integrates Awaken, recurring cockpit research, wallet-aware
+The published v2.2.5 release integrates Awaken, recurring cockpit research, wallet-aware
 market selection, and fee-inclusive entry sizing. Existing approval, settlement,
 recovery and Watchdog gates apply. Exchange-backed Testnet lifecycle and
 unattended Mainnet certification remain open.

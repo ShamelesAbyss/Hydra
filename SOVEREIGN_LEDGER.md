@@ -236,3 +236,11 @@ The supervised research timer is scoped to the grant session ID. Replacing a
 grant cancels the earlier campaign and starts a new interval. An offline
 clock-driven test covers the first due run, busy work, slow ticks, replacement,
 and revocation without calling the exchange.
+
+GitHub Actions run `46956445545` published v2.2.5 from `404c5fb`.
+All five jobs passed. The four public packages matched the published checksums
+and Evolution manifest. The downloaded Windows standalone opened the main
+GUI on a fresh profile. Its SHA-256 is
+`f1e881bd44d4af89db31f6a37ed6780a22b590e2feef5657baafb6b015d8c13c`.
+Worker-owned shadow research and its cancellation and timer follow-ups are
+on main after the release tag.

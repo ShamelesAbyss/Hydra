@@ -3,8 +3,11 @@
 The v2.2.5 development checks use isolated Windows profiles, loopback
 transports and the offline $19.88 wallet fixture. The fee-inclusive sizing
 regression and nine offline awakening, monitored-pilot, and sovereign
-autonomy tests passed locally. Release verification must exercise the exact
-tag. Funded execution is outside these test results.
+autonomy tests passed locally. All five exact-tag release jobs passed.
+Independent downloads matched the manifest and checksums for the Windows
+standalone, portable ZIP, Linux package and source ZIP. The downloaded
+standalone opened the main Windows GUI on a fresh profile.
+Funded execution is outside these test results.
 
 GitHub released v2.2.3 after passing the tagged Linux, Windows and audit jobs.
 The standalone Windows SHA-256 matched the published manifest. Follow-up main
