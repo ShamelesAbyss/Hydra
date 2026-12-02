@@ -1,4 +1,26 @@
-# v2.2.4 | RESTRICTED ACTIVATION PREPARATION
+# v2.2.5 | AUTONOMOUS LEVIATHAN
+
+- Awaken Leviathan starts wallet discovery, historical research and public-paper
+  preparation from the Windows cockpit. Session consent is tied to the selected
+  network, strategy and risk policy.
+- The cockpit schedules fresh research every 15 minutes while open and defers it
+  under host load. Candidates stay in shadow while an approved strategy is in use.
+  Valid saved configurations can be restored without importing files.
+- HUNTER ranks markets from the same venue discovery response Treasury already
+  uses. The suggested scope filters candidates by the lot size, order minimum and
+  estimated entry fees. The $19.88 offline case uses a 1x ceiling.
+- The supervised engine sizes entries down to available collateral and remaining
+  approved exposure before applying venue precision and final risk checks.
+- The worker waits for a clean recovery tick before accepting a grant. The
+  cockpit expires a pending request if the worker never becomes ready. The
+  decision feed explains when exchange size and price rules prevent an order.
+
+The standalone, portable package and Evolution manifest are distributed through
+GitHub Releases. Exchange-backed Testnet proof still requires a separately
+authorized Testnet wallet. Funded Mainnet activation and unattended certification
+remain unverified. Research scheduling currently runs in the open cockpit.
+
+## v2.2.4 | RESTRICTED ACTIVATION PREPARATION
 
 - Prepare Leviathan displays the historical strategy, public paper and Testnet
   evidence individually and points to the corresponding cockpit controls.

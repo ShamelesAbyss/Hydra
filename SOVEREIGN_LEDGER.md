@@ -208,3 +208,14 @@ The screen uses decimal venue marks and size precision. Final execution still
 checks the actual order price, quantity, fees, collateral and risk controls.
 The offline $19.88 fixture exercises a market that fits at 1x and a market
 whose next lot exceeds the order cap.
+
+The engine now reduces an entry candidate against the most restrictive
+remaining fee-inclusive budget across verified withdrawable collateral,
+pending exposure, and the approved order, position, aggregate and allocation
+limits. It rounds at venue precision and never increases a below-minimum
+candidate to force an entry. The $19.88 execution-sizing unit fixture covers
+a valid $10 order with an estimated fee and rejects insufficient headroom.
+
+Pending startup consent expires after 90 seconds without a ready supervised
+worker, and a failed spawn clears it immediately. A retry requires review
+of the current scope before dispatch.

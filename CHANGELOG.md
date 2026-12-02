@@ -1,3 +1,10 @@
+## 2.2.5 — Autonomous Leviathan
+
+- Unified wallet discovery, qualification preparation and explicit startup in the cockpit.
+- Added resource-aware research scheduling, verified strategy restoration and automatic public-paper preparation.
+- Ranked eligible markets inside the wallet envelope and sized entries down against collateral and venue constraints.
+- Required a clean recovery tick before grant activation and exposed exchange sizing failures in the decision feed.
+
 ## 2.2.4 — Restricted Activation Preparation
 
 - Added mode-specific preparation and visible next actions for missing evidence.

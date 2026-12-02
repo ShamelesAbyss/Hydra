@@ -439,6 +439,7 @@ pub struct Cockpit {
         String,
         String,
         String,
+        Instant,
     )>,
     boundaries_proposed_for_wallet: Option<String>,
     owner_pause_reason: String,
@@ -1978,8 +1979,14 @@ impl Cockpit {
                         let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
                         if sup_ready && !first_tick_pending {
-                            if let Some((net, limits, consent, expected_strategy, expected_risk)) =
-                                self.pending_auto_activate.take()
+                            if let Some((
+                                net,
+                                limits,
+                                consent,
+                                expected_strategy,
+                                expected_risk,
+                                _,
+                            )) = self.pending_auto_activate.take()
                             {
                                 if ready_to_activate
                                     && net == self.selected_network
@@ -2029,6 +2036,14 @@ impl Cockpit {
     }
 
     fn poll_engine_ipc(&mut self, now: Instant, force: bool) {
+        if self
+            .pending_auto_activate
+            .as_ref()
+            .is_some_and(|pending| now >= pending.5)
+        {
+            self.pending_auto_activate = None;
+            self.engine_ipc_notice = Some("The supervised worker did not become ready within 90 seconds. Check the worker and review the session limits before retrying.".into());
+        }
         self.drain_engine_ipc_responses();
         if !force
             && self
@@ -2094,6 +2109,9 @@ impl Cockpit {
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
+                if pilot_capable {
+                    self.pending_auto_activate = None;
+                }
                 self.engine_ipc_notice = Some(format!("locate executable failed: {e}"));
                 return;
             }
@@ -2170,6 +2188,9 @@ impl Cockpit {
                 ));
             }
             Err(e) => {
+                if pilot_capable {
+                    self.pending_auto_activate = None;
+                }
                 self.engine_ipc_notice = Some(format!("Spawn engine worker failed: {e}"));
             }
         }
@@ -2603,7 +2624,7 @@ impl Cockpit {
                         if sup_ready {
                             self.send_activation_command(self.selected_network, lim, consent, approved_config, approved_risk);
                         } else {
-                            self.pending_auto_activate = Some((self.selected_network, lim, consent, approved_config, approved_risk));
+                            self.pending_auto_activate = Some((self.selected_network, lim, consent, approved_config, approved_risk, Instant::now() + Duration::from_secs(90)));
                             self.spawn_supervised_engine_worker(true);
                         }
                     }

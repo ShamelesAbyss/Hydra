@@ -36,11 +36,46 @@ pub struct InstrumentOrderConstraints {
     pub max_leverage: Decimal,
 }
 
+const ESTIMATED_ENTRY_FEE_RATE: Decimal = Decimal::from_parts(5, 0, 0, false, 4);
+
 pub(crate) fn estimated_entry_fee_usd(notional: Decimal) -> Decimal {
-    (notional * Decimal::new(5, 4)).round_dp(6)
+    (notional * ESTIMATED_ENTRY_FEE_RATE).round_dp(6)
 }
 
 impl InstrumentOrderConstraints {
+    /// Reduces a candidate to the greatest affordable lot count at the rounded
+    /// price. A candidate below venue minimum remains ineligible.
+    pub(crate) fn fit_entry_budget(
+        &self,
+        price: Decimal,
+        requested_notional: Decimal,
+        fee_inclusive_budget: Decimal,
+        leverage: Decimal,
+    ) -> Result<(Decimal, Decimal)> {
+        ensure!(
+            self.tick_size > Decimal::ZERO && fee_inclusive_budget > Decimal::ZERO,
+            "No usable order budget or price precision remains for {}",
+            self.symbol
+        );
+        let rounded_price = (price / self.tick_size).round() * self.tick_size;
+        ensure!(
+            rounded_price > Decimal::ZERO,
+            "Rounded entry price is zero for {}",
+            self.symbol
+        );
+        let affordable = fee_inclusive_budget / (Decimal::ONE + ESTIMATED_ENTRY_FEE_RATE);
+        let quantity = requested_notional.min(affordable) / rounded_price;
+        let (price, quantity) = self.validate_and_round(price, quantity, leverage)?;
+        let notional = price * quantity;
+        ensure!(
+            notional <= requested_notional
+                && notional + estimated_entry_fee_usd(notional) <= fee_inclusive_budget,
+            "Rounded entry exceeds candidate size or available budget for {}",
+            self.symbol
+        );
+        Ok((price, quantity))
+    }
+
     /// Rounds price/quantity conservatively to valid exchange tick/lot steps and verifies
     /// minimum notional & leverage ceilings.
     pub fn validate_and_round(
@@ -85,6 +120,43 @@ impl InstrumentOrderConstraints {
         );
         Ok((rounded_px, rounded_qty))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fee_inclusive_sizing_for_a_small_wallet_only_reduces_size() {
+    let constraints = InstrumentOrderConstraints {
+        symbol: "ETH".into(),
+        tick_size: Decimal::new(1, 1),
+        lot_size: Decimal::new(1, 4),
+        min_notional_usd: Decimal::TEN,
+        max_leverage: Decimal::from(20),
+    };
+    let capital = Decimal::new(1988, 2);
+    let price = Decimal::from(2000);
+    let order_ceiling = Decimal::new(1001, 2);
+    let (px, quantity) = constraints
+        .fit_entry_budget(
+            price,
+            Decimal::from(15),
+            capital.min(order_ceiling),
+            Decimal::ONE,
+        )
+        .unwrap();
+    assert_eq!(quantity, Decimal::new(5, 3));
+    assert_eq!(
+        px * quantity + estimated_entry_fee_usd(px * quantity),
+        Decimal::new(10005, 3)
+    );
+    assert!(constraints
+        .fit_entry_budget(price, Decimal::from(9), order_ceiling, Decimal::ONE)
+        .is_err());
+    assert!(constraints
+        .fit_entry_budget(price, Decimal::from(15), Decimal::TEN, Decimal::ONE)
+        .is_err());
+    assert!(constraints
+        .fit_entry_budget(price, Decimal::from(15), Decimal::ZERO, Decimal::ONE)
+        .is_err());
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

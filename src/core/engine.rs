@@ -2527,8 +2527,35 @@ impl Engine {
                 .unwrap_or(Decimal::ONE)
                 .max(Decimal::new(1, 4));
             let raw_qty = (cand.requested_notional / px_dec).round_dp(8);
+            let entry_budget = active_now.as_ref().and_then(|grant| {
+                let withdrawable = latest_evidence.as_ref()?.withdrawable_collateral?;
+                let limits = grant.limits();
+                let symbol_exposure: Decimal = sov_positions
+                    .iter()
+                    .filter(|position| position.symbol.eq_ignore_ascii_case(&sig.symbol))
+                    .map(|position| position.notional_usd)
+                    .sum();
+                let exposure = used_ntl + reserved_ntl;
+                Some(
+                    (withdrawable - reserved_ntl)
+                        .min(limits.max_order_notional_usd)
+                        .min(limits.max_aggregate_exposure_usd - exposure)
+                        .min(limits.max_allocated_capital_usd * limits.max_leverage - exposure)
+                        .min(
+                            limits
+                                .max_position_notional_usd
+                                .unwrap_or(limits.max_order_notional_usd)
+                                - symbol_exposure,
+                        ),
+                )
+            });
             let (final_px_dec, final_qty_dec) = match inst_c {
-                Some(c) => match c.validate_and_round(px_dec, raw_qty, req_lev) {
+                Some(c) => match match entry_budget {
+                    Some(budget) => {
+                        c.fit_entry_budget(px_dec, cand.requested_notional, budget, req_lev)
+                    }
+                    None => c.validate_and_round(px_dec, raw_qty, req_lev),
+                } {
                     Ok(pair) => pair,
                     Err(e) => {
                         summary.risk_rejected += 1;

@@ -1,5 +1,12 @@
 # Project Leviathan milestone completion matrix
 
+The v2.2.5 candidate advances HUNTER market ranking, ORACLE and GENESIS
+scheduled research, AEGIS sizing, and NEXUS startup recovery through the
+cockpit. FANG candidates remain subject to strategy evidence and approved
+limits. COGNITION continues to learn from verified settlement. Remaining work
+includes research that survives cockpit exit, complete Windows supervised
+activation verification, and exchange-backed Testnet lifecycle evidence.
+
 The v2.2.4 checkpoint advances cockpit, AEGIS and ORACLE integration. The
 cockpit exposes the restricted session gates, uses available collateral when
 proposing limits, and applies a passing research result on its selected network.

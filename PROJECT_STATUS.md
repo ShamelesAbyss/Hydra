@@ -1,5 +1,10 @@
 # HYDRA — Project Leviathan engineering handoff
 
+The v2.2.5 candidate integrates Awaken, recurring cockpit research, wallet-aware
+market selection, and fee-inclusive entry sizing. Existing approval, settlement,
+recovery and Watchdog gates apply. Exchange-backed Testnet lifecycle and
+unattended Mainnet certification remain open.
+
 The v2.2.4 activation preparation checkpoint makes the restricted grant
 prerequisites visible in the cockpit and separates evidence readiness from
 owner authorization. The latest verified public release is v2.2.4.
