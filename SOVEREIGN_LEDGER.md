@@ -85,3 +85,10 @@ The disabled-control audit started with pause, resume, graceful shutdown, resear
 Testnet proof and controlled close. These controls now explain prerequisites on
 hover. Remaining work includes emergency queue priority and making qualification
 prerequisites accessible through the primary cockpit workflow.
+
+The v2.2.3 verify run failed the Windows WGPU settlement acceptance fixture at
+the verified learning sample assertion. The fixture now timestamps synthetic
+entry and exit fills on the same clock as the engine tick and injected funding.
+Production settlement rules and the assertion are unchanged. Retain existing
+tags. If the v2.2.3 tagged workflow fails too, use a fresh patch tag for the
+corrected release and verify all artifacts before promoting it.

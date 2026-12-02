@@ -58,6 +58,7 @@ const TEST_SIGNER: &str = "0x5555555555555555555555555555555555555555";
 
 #[derive(Default)]
 struct ControlledState {
+    exchange_clock_ms: Option<i64>,
     bars: BTreeMap<String, Vec<Candle>>,
     mids: BTreeMap<String, f64>,
     equity_usd: f64,
@@ -169,6 +170,9 @@ impl VenueAdapter for ControlledVenue {
             g.positions
                 .retain(|p| !p.symbol.eq_ignore_ascii_case(&intent.symbol));
         }
+        let fill_time_ms = g
+            .exchange_clock_ms
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
         g.fills.push(ExchangeFill {
             fill_id: format!("hl-tid-{tid}"),
             order_id: oid,
@@ -187,7 +191,7 @@ impl VenueAdapter for ControlledVenue {
                 token: "USDC".into(),
                 amount: fee_usd,
             }),
-            timestamp_ms: Utc::now().timestamp_millis().max(1),
+            timestamp_ms: fill_time_ms.max(1),
         });
         Ok(OrderReceipt {
             result: OrderResult {
@@ -648,6 +652,7 @@ async fn controlled_transport_pilot_full_assembly_settlement_learning_recovery_a
         .unwrap();
 
     // Tick 1: entry admitted on rounded post-fee notional -> filled -> native stop placed & read-back.
+    st.lock().unwrap().exchange_clock_ms = Some(now_ms + 500);
     let s1 = engine.step_once_at(1, now_ms + 500).await.unwrap();
     assert_eq!(s1.accepted_entries, 1);
     assert_eq!(st.lock().unwrap().fills.len(), 1);
@@ -689,6 +694,7 @@ async fn controlled_transport_pilot_full_assembly_settlement_learning_recovery_a
 
     // Tick 2: exit triggers -> close fill ($0.60 fee) + entry fill ($0.60 fee) + funding (-$0.20)
     // settle into verified net PnL & emit COGNITION ShadowSample scaled by original stop risk!
+    st.lock().unwrap().exchange_clock_ms = Some(now_ms + 2_000);
     let _s2 = engine.step_once_at(2, now_ms + 2_000).await.unwrap();
     let samples = engine.learning_samples();
     assert_eq!(
