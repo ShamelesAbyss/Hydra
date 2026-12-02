@@ -431,6 +431,58 @@ pub struct AutonomousResearchOutcome {
     pub blocking_reasons: Vec<String>,
 }
 
+/// Finds a locally saved Mainnet configuration with still-valid evidence for
+/// this executable. Recovery never trusts the filename as the configuration digest.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn find_qualified_mainnet_strategy(
+    output_dir: &Path,
+    trust: &TrustStore,
+    cancel: &AtomicBool,
+) -> Option<(PathBuf, String)> {
+    use crate::trusted_evidence::{DeploymentBinding, TrustedEvidenceKind};
+
+    let mut candidates: Vec<_> = std::fs::read_dir(output_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if !(name == "autonomous_strategy_mainnet.json"
+                || (name.starts_with("autonomous_strategy_mainnet_") && name.ends_with(".json")))
+                || !entry.file_type().ok()?.is_file()
+            {
+                return None;
+            }
+            Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
+        })
+        .collect();
+    candidates.sort_unstable();
+    let now_ms = Utc::now().timestamp_millis();
+    for (_, path) in candidates.into_iter().rev() {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(config) = UnifiedStrategyConfig::load_artifact(&path) else {
+            continue;
+        };
+        let Ok(digest) = config.config_sha3() else {
+            continue;
+        };
+        let binding = DeploymentBinding::current(&digest);
+        if trust
+            .latest_valid(
+                TrustedEvidenceKind::HistoricalOosQualification,
+                &binding,
+                now_ms,
+            )
+            .satisfied
+        {
+            return Some((path, digest));
+        }
+    }
+    None
+}
+
 /// Fetch completed public historical candles and funding rates from `network.info_url()`.
 pub fn fetch_public_market_dataset(
     network: TradingNetwork,
@@ -1000,6 +1052,47 @@ mod tests {
             "sample_with_host took {:?} across 100 iterations",
             t0.elapsed()
         );
+    }
+
+    #[test]
+    fn saved_mainnet_strategy_requires_current_evidence_for_its_exact_content() {
+        use crate::trusted_evidence::TrustedEvidenceKind;
+
+        let root = tempfile::tempdir().unwrap();
+        let trust = TrustStore::at_root(root.path().join("trust"));
+        let cancel = AtomicBool::new(false);
+        let config = UnifiedStrategyConfig::default();
+        let digest = config.config_sha3().unwrap();
+        let path = root
+            .path()
+            .join(format!("autonomous_strategy_mainnet_{digest}.json"));
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        assert!(find_qualified_mainnet_strategy(root.path(), &trust, &cancel).is_none());
+
+        // Synthetic evidence stays inside the temporary test TrustStore.
+        let dataset = "a".repeat(64);
+        let artifact = serde_json::json!({
+            "verdict": {"verdict": "eligible_for_monitored_pilot"},
+            "config_sha3": digest,
+            "dataset_sha3_256": dataset,
+        });
+        let record = trust
+            .record_checked(
+                TrustedEvidenceKind::HistoricalOosQualification,
+                &serde_json::to_vec(&artifact).unwrap(),
+                &digest,
+                &dataset,
+                true,
+                "temporary offline test fixture",
+                Utc::now().timestamp_millis(),
+            )
+            .unwrap();
+        assert_eq!(
+            find_qualified_mainnet_strategy(root.path(), &trust, &cancel),
+            Some((path, digest)),
+        );
+        trust.revoke(&record.record_id).unwrap();
+        assert!(find_qualified_mainnet_strategy(root.path(), &trust, &cancel).is_none());
     }
 
     #[test]

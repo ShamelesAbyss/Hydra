@@ -359,6 +359,11 @@ struct EngineIpcTaskResp {
     result: Result<crate::engine_ipc::EngineControlResponse, String>,
 }
 
+enum ResearchJobResult {
+    Evaluated(Box<crate::autonomy::AutonomousResearchOutcome>),
+    RestoredMainnet { path: PathBuf, digest: String },
+}
+
 pub struct Cockpit {
     started: Instant,
     last_frame: Option<Instant>,
@@ -413,7 +418,7 @@ pub struct Cockpit {
     cached_host_resources: Option<crate::watchdog::HostResourceSnapshot>,
     host_targets: Arc<Mutex<(PathBuf, PathBuf)>>,
     stop_workers: Arc<AtomicBool>,
-    auto_research_rx: Option<Receiver<Result<crate::autonomy::AutonomousResearchOutcome, String>>>,
+    auto_research_rx: Option<Receiver<Result<ResearchJobResult, String>>>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
     auto_testnet_proof_note: Option<String>,
@@ -1558,6 +1563,21 @@ impl Cockpit {
             .name("hydra-auto-research".into())
             .spawn(move || {
                 let trust = crate::trusted_evidence::TrustStore::open_default().ok();
+                if let Some((path, digest)) =
+                    trust
+                        .as_ref()
+                        .filter(|_| net.is_mainnet())
+                        .and_then(|trust| {
+                            crate::autonomy::find_qualified_mainnet_strategy(
+                                &out_dir, trust, &cancel,
+                            )
+                        })
+                {
+                    handle.finish(true, "Recovered current qualified Mainnet strategy.");
+                    let _ = tx.send(Ok(ResearchJobResult::RestoredMainnet { path, digest }));
+                    ctx.request_repaint();
+                    return;
+                }
                 let res = crate::autonomy::run_autonomous_research_cycle(
                     net,
                     &syms,
@@ -1567,7 +1587,7 @@ impl Cockpit {
                     Some(&handle),
                 );
                 let out = match res {
-                    Ok(o) => Ok(o),
+                    Ok(o) => Ok(ResearchJobResult::Evaluated(Box::new(o))),
                     Err(e) => {
                         let msg = crate::telemetry::redact_diagnostic(&format!("{e:#}"));
                         handle.finish(false, msg.clone());
@@ -1745,10 +1765,19 @@ impl Cockpit {
             self.switch_network(self.treasury.active_network());
         }
         if let Some(rx) = self.auto_research_rx.as_ref() {
-            if let Ok(res) = rx.try_recv() {
+            let res = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                    "Research worker stopped before reporting a result.".into(),
+                )),
+            };
+            if let Some(res) = res {
                 self.auto_research_rx = None;
                 match res {
-                    Ok(out) if out.network == self.selected_network => {
+                    Ok(ResearchJobResult::Evaluated(out))
+                        if out.network == self.selected_network =>
+                    {
                         if self.selected_network.is_testnet() || out.qualified_for_mainnet {
                             if let Ok(cfg) =
                                 crate::fang_engine::UnifiedStrategyConfig::load_artifact(
@@ -1764,13 +1793,32 @@ impl Cockpit {
                             }
                         }
                         self.engine_ipc_notice = Some(out.explanation.clone());
-                        self.last_research_outcome = Some(out);
+                        self.last_research_outcome = Some(*out);
                     }
-                    Ok(out) => {
+                    Ok(ResearchJobResult::Evaluated(out)) => {
                         self.engine_ipc_notice = Some(format!(
                             "{} research finished. Its result was not applied to this network.",
                             out.network.label()
                         ));
+                    }
+                    Ok(ResearchJobResult::RestoredMainnet { path, digest }) => {
+                        if self.selected_network.is_mainnet() {
+                            use crate::fang_engine::UnifiedStrategyConfig;
+                            match UnifiedStrategyConfig::load_artifact(&path) {
+                                Ok(config)
+                                    if config.config_sha3().is_ok_and(|value| value == digest) =>
+                                {
+                                    self.treasury
+                                        .set_selected_strategy_artifact(&path, config, digest);
+                                    self.pilot_approved_scope = None;
+                                    self.last_research_outcome = None;
+                                    self.engine_ipc_notice = Some("Recovered a saved Mainnet strategy with current qualification evidence.".into());
+                                }
+                                _ => {
+                                    self.engine_ipc_notice = Some("Saved strategy is unavailable or changed after verification. Run preparation again.".into());
+                                }
+                            }
+                        }
                     }
                     Err(e) => {
                         self.engine_ipc_notice = Some(format!("Autonomous research stopped: {e}"));
@@ -2327,7 +2375,7 @@ impl Cockpit {
                     let (label, next_action) = match status.kind {
                         TrustedEvidenceKind::HistoricalOosQualification => (
                             "Historical strategy",
-                            "Prepare Mainnet runs the historical strategy laboratory.",
+                            "Prepare Mainnet restores a valid saved strategy or runs the historical laboratory.",
                         ),
                         TrustedEvidenceKind::PublicPaperLifecycle => (
                             "Public paper lifecycle",
@@ -2335,7 +2383,7 @@ impl Cockpit {
                         ),
                         TrustedEvidenceKind::TestnetExecutionProof => (
                             "Testnet execution",
-                            "Select Testnet, authorize its dedicated wallet and run Automated Testnet Proof.",
+                            "Authorize a dedicated Testnet wallet and run Automated Testnet Proof on that network.",
                         ),
                     };
                     ui.label(format!(
@@ -2349,6 +2397,12 @@ impl Cockpit {
                 }
                 if let Some(note) = &self.auto_public_paper_note {
                     ui.label(note);
+                }
+                if evidence_missing(TrustedEvidenceKind::TestnetExecutionProof)
+                    && ui.button("Open Testnet proof controls").clicked()
+                {
+                    self.switch_network(crate::treasury::TradingNetwork::Testnet);
+                    return;
                 }
             }
             ui.horizontal_wrapped(|ui| {

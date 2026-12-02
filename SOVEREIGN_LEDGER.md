@@ -156,3 +156,11 @@ explicitly clean recovery result before accepting a grant. A connected
 Watchdog and initialized IPC listener alone cannot establish recovery. The
 cockpit waits for that first tick before forwarding a pending consent and
 exposes recovery holds in the existing entry-gate status.
+
+Mainnet preparation first attempts to restore a previously saved strategy.
+It recomputes the configuration digest and requires valid, unexpired,
+unrevoked historical evidence for this build before selecting it. If no
+saved configuration qualifies, preparation starts a fresh research run.
+The preparation panel also opens the isolated Testnet proof controls without
+starting a probe or changing a grant. The saved-strategy test passes for a
+current record and refuses the same configuration after revocation.
