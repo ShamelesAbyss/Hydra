@@ -4,7 +4,9 @@ GitHub released v2.2.3 after passing the tagged Linux, Windows and audit jobs.
 The standalone Windows SHA-256 matched the published manifest. Follow-up main
 CI passed on `4372f58`, including the Windows desktop and Ubuntu headless jobs.
 The focused `small_mainnet_boundary_proposal_does_not_require_leverage` test
-passed locally. The v2.2.4 cockpit changes require exact-commit verification.
+passed locally. All five v2.2.4 release jobs passed on GitHub. The four
+published packages matched the checksums and Evolution manifest. The downloaded
+Windows standalone opened in DORMANT mode on a clean profile.
 
 ## Release verification — 2.0.1
 

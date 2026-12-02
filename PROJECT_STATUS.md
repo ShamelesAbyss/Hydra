@@ -2,8 +2,8 @@
 
 The v2.2.4 activation preparation checkpoint makes the restricted grant
 prerequisites visible in the cockpit and separates evidence readiness from
-owner authorization. The latest verified public release at preparation time is
-v2.2.3. See the [Sovereign ledger](SOVEREIGN_LEDGER.md) for activation gate
+owner authorization. The latest verified public release is v2.2.4.
+See the [Sovereign ledger](SOVEREIGN_LEDGER.md) for activation gate
 coverage and the remaining automation and validation work.
 
 ## Recovery identity

@@ -135,8 +135,14 @@ The v2.2.4 Windows cockpit opened dormant on a fresh profile. Treasury's
 stacked operational cards were visible, the activation card opened Command
 Overview, and switching from Testnet to Mainnet exposed the distinct blocked
 readiness checks. The smoke used no wallet credentials or exchange orders.
-Tag v2.2.4 points to `3bb9fba`. GitHub must complete release verification
-before the executable and Evolution manifest are publicly available.
+Tag v2.2.4 points to `3bb9fba`.
+
+GitHub Actions run `46870126563` passed all jobs and published v2.2.4 as
+Latest. An independent download matched the published SHA-256 and Evolution
+manifest for the standalone executable, Windows portable ZIP, Linux package
+and exact-tag source ZIP. The downloaded standalone opened on Windows in
+DORMANT mode with a fresh profile and no wallet. The executable SHA-256 is
+`5b53fb77a91b28c1b669fc71119e88dbd42a0658539e318f25d0fdbe43212eba`.
 
 ### Main development after the v2.2.4 tag
 
