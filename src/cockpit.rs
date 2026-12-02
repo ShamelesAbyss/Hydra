@@ -1730,32 +1730,30 @@ impl Cockpit {
                 match msg.result {
                     Ok(resp) => {
                         let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
-                        let risk_sha = resp.deployed_risk_policy_sha3.clone();
-                        let strat_sha = resp.deployed_strategy_config_sha3.clone();
+                        let ready_to_activate = sup_ready && resp.ok && !resp.emergency_suspended;
+                        let deployed_strategy = resp.deployed_strategy_config_sha3.clone();
+                        let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
                         if sup_ready {
-                            if let Some((net, limits, consent, expected_cfg_sha, _)) =
+                            if let Some((net, limits, consent, expected_strategy, expected_risk)) =
                                 self.pending_auto_activate.take()
                             {
-                                if net == self.selected_network {
-                                    let use_cfg_sha = if strat_sha.len() == 64 {
-                                        strat_sha
-                                    } else {
-                                        expected_cfg_sha
-                                    };
-                                    let use_risk_sha = if !risk_sha.is_empty() {
-                                        risk_sha
-                                    } else {
-                                        crate::aegis_sovereign::SovereignRiskPolicy::default()
-                                            .policy_sha3()
-                                            .unwrap_or_default()
-                                    };
+                                if ready_to_activate
+                                    && net == self.selected_network
+                                    && !self.treasury.is_suspended()
+                                    && deployed_strategy == expected_strategy
+                                    && deployed_risk == expected_risk
+                                {
                                     self.send_activation_command(
                                         net,
                                         limits,
                                         consent,
-                                        use_cfg_sha,
-                                        use_risk_sha,
+                                        expected_strategy,
+                                        expected_risk,
+                                    );
+                                } else {
+                                    self.engine_ipc_notice = Some(
+                                        "Activation canceled: supervised worker readiness or configuration differs from the reviewed request. Review and approve again.".into(),
                                     );
                                 }
                             }
@@ -2225,7 +2223,13 @@ impl Cockpit {
                                 lim,
                                 consent,
                                 cfg_sha.clone(),
-                                self.pilot_strategy_id_input.clone(),
+                                match crate::aegis_sovereign::SovereignRiskPolicy::default().policy_sha3() {
+                                    Ok(digest) => digest,
+                                    Err(error) => {
+                                        self.engine_ipc_notice = Some(format!("Cannot bind activation to risk policy: {error}"));
+                                        return;
+                                    }
+                                },
                             ));
                             self.spawn_supervised_engine_worker(true);
                         }
@@ -3276,6 +3280,7 @@ impl Cockpit {
                 .on_hover_text("Immediately latch SUSPENDED mode and block all new trading activity")
                 .clicked()
             {
+                self.pending_auto_activate = None;
                 self.treasury
                     .trigger_emergency_suspension("Command bar emergency suspension");
                 self.send_engine_ipc_command(

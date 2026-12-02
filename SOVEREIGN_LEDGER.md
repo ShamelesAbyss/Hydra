@@ -16,3 +16,9 @@ acknowledgment path. Exercise a local test from an empty-history cockpit through
 wallet discovery, owner review and supervised activation. Track actual Testnet
 evidence separately from fixtures. Development does not use owner credentials or
 submit real-money orders.
+
+Supervised startup now compares the worker's reported strategy and risk digests
+with the pending approval. Mismatched readiness cancels the request. The command
+bar's emergency suspension also invalidates pending activation. Windows WGPU
+compile check passed. Next verify this policy in a supervised offline walkthrough,
+then address IPC queue saturation and the owner approval UI.
