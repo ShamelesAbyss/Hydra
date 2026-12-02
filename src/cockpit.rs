@@ -377,6 +377,8 @@ pub struct Cockpit {
     last_frame: Option<Instant>,
     last_frame_number: Option<u64>,
     frame_stats: crate::leviathan_state::FrameStats,
+    displayed_frame_summary: Option<crate::leviathan_state::FrameSummary>,
+    last_performance_sample: Option<Instant>,
     quality: crate::leviathan_scene::SceneQuality,
     effective_quality: crate::leviathan_scene::SceneQuality,
     adaptive_lod: bool,
@@ -498,6 +500,8 @@ impl Cockpit {
         self.reduced_motion = reduced_motion;
         self.frame_limit = frame_limit.clamp(15, 144);
         self.frame_stats.clear();
+        self.displayed_frame_summary = None;
+        self.last_performance_sample = None;
     }
     pub fn measured_frames(&self) -> Option<crate::leviathan_state::FrameSummary> {
         self.frame_stats.summary()
@@ -639,6 +643,8 @@ impl Cockpit {
             last_frame: None,
             last_frame_number: None,
             frame_stats: crate::leviathan_state::FrameStats::default(),
+            displayed_frame_summary: None,
+            last_performance_sample: None,
             quality: crate::leviathan_scene::SceneQuality::High,
             effective_quality: crate::leviathan_scene::SceneQuality::High,
             adaptive_lod: true,
@@ -1865,10 +1871,18 @@ impl Cockpit {
         while let Ok(host_snap) = self.host_res_rx.try_recv() {
             self.cached_host_resources = Some(host_snap);
         }
+        self.poll_preparation_schedule(frame_start, ui.ctx());
+        if self.last_performance_sample.is_some_and(|last| {
+            frame_start.saturating_duration_since(last) < Duration::from_millis(250)
+        }) {
+            return;
+        }
+        self.last_performance_sample = Some(frame_start);
+        self.displayed_frame_summary = self.frame_stats.summary();
         let ui_ms = self
-            .frame_stats
-            .summary()
-            .map_or(16.0, |s| s.cadence_p50_ms as f64);
+            .displayed_frame_summary
+            .as_ref()
+            .map_or(16.0, |s| s.cadence_p50_ms);
         let eng_tick_ms = self
             .engine_ipc_state
             .as_ref()
@@ -1878,7 +1892,6 @@ impl Cockpit {
             ui_ms,
             eng_tick_ms,
         ));
-        self.poll_preparation_schedule(frame_start, ui.ctx());
         if let Some(ref st) = self.engine_ipc_state {
             self.task_registry.upsert_external(
                 "engine-worker",
@@ -2227,10 +2240,14 @@ impl Cockpit {
         let max_daily_loss_usd = dec("max daily loss USD", &self.pilot_max_daily_loss_usd)?;
         let max_session_loss_usd = dec("max session loss USD", &self.pilot_max_session_loss_usd)?;
         let max_drawdown_ratio = dec("max drawdown ratio", &self.pilot_max_drawdown_ratio)?;
+        let strategy_id = self
+            .treasury
+            .preferred_pilot_strategy(self.pilot_strategy_id_input.trim())
+            .ok_or("The selected configuration has no executable strategy.")?;
         let limits = crate::live_gate::MonitoredPilotLimits {
             wallet_address,
             allowed_instruments,
-            qualified_strategy_id: self.pilot_strategy_id_input.trim().to_string(),
+            qualified_strategy_id: strategy_id.to_string(),
             strategy_registry_version: crate::fang_engine::REGISTRY_VERSION.to_string(),
             max_allocated_capital_usd,
             max_order_notional_usd,
@@ -2465,6 +2482,7 @@ impl Cockpit {
                         crate::live_gate::restricted_pilot_consent_text(limits)
                     };
                     ui.collapsing("Review and approve this session's financial limits", |ui| {
+                        ui.label(format!("Strategy for this session: {}", limits.qualified_strategy_id));
                         ui.label(&consent);
                         if ui.button("Approve these session boundaries").clicked() {
                             self.pilot_approved_scope = Some((
@@ -3691,7 +3709,7 @@ impl Cockpit {
                     },
                 );
             }
-            if let Some(frame) = self.frame_stats.summary() {
+            if let Some(ref frame) = self.displayed_frame_summary {
                 #[cfg(feature = "desktop-wgpu")]
                 let gpu_suffix = self
                     .gpu_timing
@@ -4270,6 +4288,8 @@ impl Cockpit {
                             .clicked()
                         {
                             self.frame_stats.clear();
+                            self.displayed_frame_summary = None;
+                            self.last_performance_sample = None;
                         }
                     }
                 });
@@ -4363,7 +4383,7 @@ impl Cockpit {
         }
         ui.label(RichText::new(&self.renderer).small().color(MUTED));
         ui.label(RichText::new("Idle breathing/atmosphere are decorative. Colored energy = actual local research; silver pips = recorded-history changes. Neither proves a live engine link.").small().color(MUTED));
-        if let Some(s) = self.frame_stats.summary() {
+        if let Some(ref s) = self.displayed_frame_summary {
             #[cfg(feature = "desktop-wgpu")]
             let gpu_str = self
                 .gpu_timing
@@ -4946,11 +4966,14 @@ impl eframe::App for Cockpit {
             // Adaptive LOD protects trading/research responsiveness on weaker GPUs
             // while allowing high-end GPUs (RTX 4070+) to run smoothly at High/Ultra.
             if self.adaptive_lod && frame_number.is_multiple_of(60) {
-                if let Some(s) = self.frame_stats.summary() {
+                if let Some(ref s) = self.displayed_frame_summary {
                     if s.samples >= 48 {
-                        if s.cadence_p50_ms > 24.0 {
+                        if s.cadence_p50_ms > 24.0
+                            || (s.cadence_p95_ms > 24.0
+                                && s.cadence_p95_ms > s.cadence_p50_ms * 1.5)
+                        {
                             self.effective_quality = self.effective_quality.step_down();
-                        } else if s.cadence_p50_ms < 14.0 {
+                        } else if s.cadence_p50_ms < 14.0 && s.cadence_p95_ms < 18.0 {
                             self.effective_quality =
                                 self.effective_quality.step_up_toward(self.quality);
                         }

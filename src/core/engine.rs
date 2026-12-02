@@ -1777,11 +1777,17 @@ impl Engine {
             occupied_symbols: occupied,
             confidence_floor: crate::fang_engine::DEFAULT_PLANNING_CONFIDENCE_FLOOR,
         };
-        let mut plan_out = FangUnifiedPlanner::evaluate_and_plan(
+        let planning_grant = self
+            .control_authority
+            .pilot
+            .snapshot()
+            .filter(|grant| grant.is_active_at(Utc::now().timestamp_millis()));
+        let mut plan_out = FangUnifiedPlanner::evaluate_and_plan_scoped(
             &input,
             &budget,
             &self.unified_cfg,
             ensemble.as_ref(),
+            planning_grant.as_ref().map(|grant| grant.limits()),
         )?;
         plan_out.report.selected.retain(|c| {
             if self.disabled_strategies.contains(&c.signal.strategy) {

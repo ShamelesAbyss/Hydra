@@ -325,13 +325,33 @@ impl TreasuryWorkspace {
         if let Some((_, ref sha)) = self.loaded_strategy_cfg {
             sha.clone()
         } else {
-            crate::fang_engine::UnifiedStrategyConfig::default()
-                .config_sha3()
-                .unwrap_or_default()
+            static DEFAULT_DIGEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            DEFAULT_DIGEST
+                .get_or_init(|| {
+                    crate::fang_engine::UnifiedStrategyConfig::default()
+                        .config_sha3()
+                        .unwrap_or_default()
+                })
+                .clone()
         }
     }
     pub fn is_using_default_strategy_config(&self) -> bool {
         self.loaded_strategy_cfg.is_none()
+    }
+
+    pub(crate) fn preferred_pilot_strategy(&self, preferred: &str) -> Option<&'static str> {
+        use crate::fang_engine::UnifiedStrategyConfig;
+        static DEFAULT: std::sync::OnceLock<UnifiedStrategyConfig> = std::sync::OnceLock::new();
+        let config = match self.loaded_strategy_cfg.as_ref() {
+            Some((config, _)) => config,
+            None => DEFAULT.get_or_init(UnifiedStrategyConfig::default),
+        };
+        let mut ids = config.pilot_strategy_ids();
+        let first = ids.next()?;
+        if first == preferred {
+            return Some(first);
+        }
+        ids.find(|id| *id == preferred).or(Some(first))
     }
 
     pub fn invalidate_trusted_cache(&mut self) {

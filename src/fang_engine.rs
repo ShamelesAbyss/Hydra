@@ -370,6 +370,21 @@ impl Default for UnifiedStrategyConfig {
 }
 
 impl UnifiedStrategyConfig {
+    pub(crate) fn pilot_strategy_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.enabled_families.iter().filter_map(|family| {
+            Some(match family {
+                StrategyFamily::AdaptiveEmaAnchor => "adaptive_ema_anchor",
+                StrategyFamily::MomentumBreakout => "momentum_breakout",
+                StrategyFamily::MeanReversion => "mean_reversion_bb",
+                StrategyFamily::RsiDivergence => "rsi_divergence",
+                StrategyFamily::TrendContinuation => "trend_continuation",
+                StrategyFamily::VolatilityBreakout => "volatility_breakout",
+                StrategyFamily::FundingAwareCarry => "funding_aware_carry",
+                StrategyFamily::BoundedGrid => return None,
+            })
+        })
+    }
+
     /// SHA3-256 over the canonical serde JSON encoding of the exact strategy configuration.
     /// Research, paper and engine consumers must agree on this digest for a qualified policy.
     pub fn config_sha3(&self) -> Result<String> {
@@ -415,6 +430,23 @@ impl UnifiedStrategyConfig {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn pilot_strategy_ids_follow_executable_registry_entries() {
+    for entry in default_strategy_registry() {
+        let config = UnifiedStrategyConfig {
+            enabled_families: vec![entry.family],
+            ..Default::default()
+        };
+        let ids: Vec<_> = config.pilot_strategy_ids().collect();
+        if entry.research_only {
+            assert!(ids.is_empty());
+        } else {
+            assert_eq!(ids, [entry.id.as_str()]);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FangMarketInput {
     pub as_of_ms: i64,
@@ -443,6 +475,16 @@ impl FangUnifiedPlanner {
         budget: &PlanningBudget,
         cfg: &UnifiedStrategyConfig,
         ensemble: Option<&EnsembleRanking>,
+    ) -> Result<UnifiedPlanOutput> {
+        Self::evaluate_and_plan_scoped(input, budget, cfg, ensemble, None)
+    }
+
+    pub(crate) fn evaluate_and_plan_scoped(
+        input: &FangMarketInput,
+        budget: &PlanningBudget,
+        cfg: &UnifiedStrategyConfig,
+        ensemble: Option<&EnsembleRanking>,
+        scope: Option<&crate::live_gate::MonitoredPilotLimits>,
     ) -> Result<UnifiedPlanOutput> {
         ensure!(
             cfg.fast_ema >= 1 && cfg.fast_ema < cfg.slow_ema && cfg.slow_ema <= 512,
@@ -874,6 +916,14 @@ impl FangUnifiedPlanner {
             }
         }
 
+        if let Some(scope) = scope {
+            candidates.retain(|candidate| {
+                candidate.signal.strategy == scope.qualified_strategy_id
+                    && scope
+                        .allowed_instruments
+                        .contains(&candidate.signal.symbol.to_ascii_uppercase())
+            });
+        }
         let generated_candidates = candidates.len();
         let report = plan(&candidates, budget)?;
         Ok(UnifiedPlanOutput {

@@ -442,9 +442,17 @@ pub async fn run_headless_engine_worker_with_venues(
         let treas_cb = treasury_store.clone();
         let strat_sha_cb = loaded_strategy_sha3;
         let risk_sha_cb = loaded_risk_sha3;
+        let enabled_ids: Vec<_> = engine
+            .unified_strategy_config()
+            .pilot_strategy_ids()
+            .collect();
         if worker_cfg.network.is_testnet() {
             authority.set_testnet_activator(Arc::new(
                 move |limits, consent, expected_strat_sha3, expected_risk_sha3, now_ms| {
+                    ensure!(
+                        enabled_ids.contains(&limits.qualified_strategy_id.as_str()),
+                        "The approved strategy is not enabled in the worker configuration"
+                    );
                     let (profile, key_present, suspended) = check_preconditions(
                         &auth_for_cb,
                         &treas_cb,
@@ -470,6 +478,10 @@ pub async fn run_headless_engine_worker_with_venues(
         } else {
             authority.set_pilot_activator(Arc::new(
                 move |limits, consent, expected_strat_sha3, expected_risk_sha3, now_ms| {
+                    ensure!(
+                        enabled_ids.contains(&limits.qualified_strategy_id.as_str()),
+                        "The approved strategy is not enabled in the worker configuration"
+                    );
                     let (profile, key_present, suspended) = check_preconditions(
                         &auth_for_cb,
                         &treas_cb,

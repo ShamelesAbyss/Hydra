@@ -244,3 +244,16 @@ GUI on a fresh profile. Its SHA-256 is
 `f1e881bd44d4af89db31f6a37ed6780a22b590e2feef5657baafb6b015d8c13c`.
 Worker-owned shadow research and its cancellation and timer follow-ups are
 on main after the release tag.
+
+The cockpit resolves the reviewed strategy ID against the loaded executable
+families and displays that ID before approval. The worker independently
+refuses unsupported strategy IDs. FANG filters candidates to the active grant
+strategy and instruments before they compete for planning capacity, while
+the final execution authority and AEGIS gates still check the chosen order.
+
+The Windows cockpit records each frame, but refreshes display percentiles,
+resource telemetry and external task summaries at 4 Hz. The render path reads
+cached measurements. Adaptive scene quality considers sustained slow median
+cadence and long-tail stalls, and waits for a stable tail before raising detail.
+Resolving the approved family no longer allocates a strategy list on each
+frame, and the default configuration digest is computed once per process.
