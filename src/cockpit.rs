@@ -1447,30 +1447,26 @@ impl Cockpit {
         let Some(prof) = self.treasury.profile().cloned() else {
             return;
         };
+        let Some(equity) = self.treasury.discovered_equity_usd() else {
+            return;
+        };
+        let instruments = self.treasury.discovered_instruments();
+        if instruments.is_empty() {
+            return;
+        }
+        // Cache the evidence and strategy, not just the account address.
         let tag = format!(
-            "{}:{}",
+            "{}:{}:{}:{:?}:{}",
             self.selected_network.slug(),
-            prof.dedicated_wallet_address
+            prof.dedicated_wallet_address,
+            equity.normalize(),
+            instruments,
+            self.pilot_strategy_id_input
         );
         if !force && self.boundaries_proposed_for_wallet.as_deref() == Some(tag.as_str()) {
             return;
         }
-        let Some(equity) = self.treasury.discovered_equity_usd() else {
-            return;
-        };
-        let inst: std::collections::BTreeSet<String> =
-            if self.treasury.discovered_instruments().is_empty() {
-                ["BTC", "ETH", "SOL"]
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect()
-            } else {
-                self.treasury
-                    .discovered_instruments()
-                    .into_iter()
-                    .take(4)
-                    .collect()
-            };
+        let inst: std::collections::BTreeSet<String> = instruments.into_iter().take(4).collect();
         match crate::treasury::propose_financial_boundaries(
             self.selected_network,
             &prof.dedicated_wallet_address,
@@ -4055,6 +4051,7 @@ impl eframe::App for Cockpit {
         }
         let treasury_events = self.treasury.poll(ui.ctx());
         if treasury_events.offering_illuminated {
+            self.boundaries_proposed_for_wallet = None;
             self.offering_pulse_at = Some(frame_start);
         }
         if treasury_events.emergency_suspended {

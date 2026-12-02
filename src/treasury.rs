@@ -1020,7 +1020,7 @@ pub fn verify_wallet_at_endpoint(
         .context("create bounded Hyperliquid discovery runtime")?;
     let instruments = rt
         .block_on(discover_instruments_async(info_url))
-        .unwrap_or_default();
+        .context("Wallet recognized, but perpetual market discovery failed on the selected network. Retry verification before preparing activation")?;
     Ok(WalletDiscoverySnapshot {
         network,
         verification,
@@ -1048,7 +1048,11 @@ async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInst
         bytes.len() <= MAX_INFO_RESPONSE_BYTES * 2,
         "metaAndAssetCtxs response too large"
     );
-    let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
+    parse_perpetual_instruments(&bytes)
+}
+
+fn parse_perpetual_instruments(bytes: &[u8]) -> Result<Vec<DiscoveredInstrument>> {
+    let raw: serde_json::Value = serde_json::from_slice(bytes)?;
     let arr = raw
         .as_array()
         .ok_or_else(|| anyhow!("metaAndAssetCtxs response not array"))?;
@@ -1057,7 +1061,14 @@ async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInst
         .and_then(|v| v.get("universe"))
         .and_then(|v| v.as_array())
         .ok_or_else(|| anyhow!("metaAndAssetCtxs missing universe"))?;
-    let ctxs = arr.get(1).and_then(|v| v.as_array());
+    let ctxs = arr
+        .get(1)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("metaAndAssetCtxs missing asset contexts"))?;
+    ensure!(
+        !universe.is_empty() && universe.len() == ctxs.len(),
+        "metaAndAssetCtxs returned empty or misaligned instruments and contexts"
+    );
     let mut out = Vec::new();
     for (idx, meta) in universe.iter().enumerate() {
         let Some(sym) = meta.get("name").and_then(|v| v.as_str()) else {
@@ -1067,13 +1078,15 @@ async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInst
             .get("szDecimals")
             .and_then(|v| v.as_u64())
             .and_then(|n| u8::try_from(n).ok())
-            .unwrap_or(4);
+            .filter(|n| *n <= 6)
+            .ok_or_else(|| anyhow!("Invalid size precision for {sym}"))?;
         let max_leverage = meta
             .get("maxLeverage")
             .and_then(|v| v.as_u64())
             .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or(10);
-        let ctx = ctxs.and_then(|c| c.get(idx));
+            .filter(|n| *n > 0)
+            .ok_or_else(|| anyhow!("Invalid maximum leverage for {sym}"))?;
+        let ctx = ctxs.get(idx);
         let mark_px = ctx
             .and_then(|c| c.get("markPx"))
             .and_then(|v| v.as_str())
@@ -1093,6 +1106,10 @@ async fn discover_instruments_async(info_url: &str) -> Result<Vec<DiscoveredInst
             funding_bps_1h,
         });
     }
+    ensure!(
+        !out.is_empty(),
+        "No usable perpetual market constraints returned"
+    );
     Ok(out)
 }
 
@@ -2254,5 +2271,26 @@ mod tests {
         let fx = EngineSignerAuthority::from_test_fixture(&derived, TEST_KEY).unwrap();
         assert_eq!(fx.signer_address(), derived);
         assert!(fx.sign_digest([0x22; 32]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod discovery_constraint_tests {
+    use super::parse_perpetual_instruments;
+
+    #[test]
+    fn rejects_empty_misaligned_or_incomplete_market_metadata() {
+        for response in [
+            r#"[{"universe":[]},[]]"#,
+            r#"[{"universe":[{"name":"ETH","szDecimals":4,"maxLeverage":20}]},[]]"#,
+            r#"[{"universe":[{"name":"ETH","maxLeverage":20}]},[{}]]"#,
+            r#"[{"universe":[{"name":"ETH","szDecimals":4}]},[{}]]"#,
+        ] {
+            assert!(parse_perpetual_instruments(response.as_bytes()).is_err());
+        }
+        let valid = br#"[{"universe":[{"name":"ETH","szDecimals":4,"maxLeverage":20}]},[{"markPx":"2000"}]]"#;
+        let instruments = parse_perpetual_instruments(valid).unwrap();
+        assert_eq!(instruments[0].sz_decimals, 4);
+        assert_eq!(instruments[0].max_leverage, 20);
     }
 }

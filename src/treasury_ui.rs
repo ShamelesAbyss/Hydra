@@ -491,6 +491,9 @@ impl TreasuryWorkspace {
                     events.offering_illuminated = true;
                 }
                 Err(err) => {
+                    self.verification = None;
+                    self.last_discovery = None;
+                    self.status_message = None;
                     self.error_message = Some(err);
                 }
             }
