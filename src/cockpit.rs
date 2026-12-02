@@ -436,7 +436,12 @@ pub struct Cockpit {
     pilot_lease_mins: u64,
     pilot_symbols_csv: String,
     pilot_strategy_id_input: String,
-    pilot_consent_input: String,
+    pilot_approved_scope: Option<(
+        String,
+        String,
+        String,
+        crate::live_gate::MonitoredPilotLimits,
+    )>,
     pilot_close_confirm_input: String,
 
     treasury: crate::treasury_ui::TreasuryWorkspace,
@@ -690,7 +695,7 @@ impl Cockpit {
             pilot_lease_mins: 15,
             pilot_symbols_csv: "BTC,ETH".into(),
             pilot_strategy_id_input: "adaptive_ema_anchor".into(),
-            pilot_consent_input: String::new(),
+            pilot_approved_scope: None,
             pilot_close_confirm_input: String::new(),
 
             treasury: crate::treasury_ui::TreasuryWorkspace::default(),
@@ -1422,6 +1427,7 @@ impl Cockpit {
         self.engine_ipc_poll_in_flight = false;
         self.engine_pilot_session_input.clear();
         self.pending_auto_activate = None;
+        self.pilot_approved_scope = None;
         self.boundaries_proposed_for_wallet = None;
         self.last_research_outcome = None;
         self.auto_testnet_proof_note = None;
@@ -2141,7 +2147,12 @@ impl Cockpit {
 
             let cfg_sha = self.treasury.selected_strategy_config_sha3();
             let trusted = self.treasury.cached_trusted_readiness(ui.ctx());
+            let reviewed_risk = self.engine_ipc_state.as_ref()
+                .map(|state| state.deployed_risk_policy_sha3.clone())
+                .filter(|digest| digest.len() == 64)
+                .or_else(|| crate::aegis_sovereign::SovereignRiskPolicy::default().policy_sha3().ok());
             let treasury_ok = self.treasury.is_wallet_configured()
+                && self.treasury.is_venue_verified()
                 && self
                     .treasury
                     .profile()
@@ -2164,7 +2175,10 @@ impl Cockpit {
                         } else {
                             crate::live_gate::restricted_pilot_consent_text(lim)
                         };
-                        let consent_ok = self.pilot_consent_input.trim() == req_consent;
+                        let consent_ok = reviewed_risk.as_ref().is_some_and(|risk| {
+                            self.pilot_approved_scope.as_ref().is_some_and(|scope|
+                                scope.0 == req_consent && scope.1 == cfg_sha && scope.2 == *risk && scope.3 == *lim)
+                        });
                         let net_gate_ok = self.selected_network.is_testnet() || trusted.all_satisfied;
                         let already_active = self
                             .engine_ipc_state
@@ -2175,11 +2189,11 @@ impl Cockpit {
                         } else if !net_gate_ok {
                             "Mainnet requires passing TrustStore OOS & Testnet qualification first".into()
                         } else if !consent_ok {
-                            "Review boundaries below and copy/paste verbatim owner consent".into()
+                            "Review and approve the current session boundaries below".into()
                         } else {
                             "Launch WatchdogSupervisor + EngineWorker & authorize autonomous operation".into()
                         };
-                        (!already_active && treasury_ok && net_gate_ok && consent_ok, hint)
+                        (!already_active && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
                     }
                     Err(e) => (false, format!("Invalid limits: {e}")),
                 };
@@ -2193,44 +2207,15 @@ impl Cockpit {
                     .clicked()
                 {
                     if let Ok(lim) = built_limits.clone() {
-                        let consent = self.pilot_consent_input.trim().to_string();
-                        self.pilot_consent_input.clear();
+                        let Some((consent, approved_config, approved_risk, _)) = self.pilot_approved_scope.take() else { return; };
                         let sup_ready = self
                             .engine_ipc_state
                             .as_ref()
                             .is_some_and(|s| s.supervisor_pid.is_some() && s.supervisor_alive);
                         if sup_ready {
-                            let risk_sha = self
-                                .engine_ipc_state
-                                .as_ref()
-                                .map(|s| s.deployed_risk_policy_sha3.clone())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| {
-                                    crate::aegis_sovereign::SovereignRiskPolicy::default()
-                                        .policy_sha3()
-                                        .unwrap_or_default()
-                                });
-                            self.send_activation_command(
-                                self.selected_network,
-                                lim,
-                                consent,
-                                cfg_sha.clone(),
-                                risk_sha,
-                            );
+                            self.send_activation_command(self.selected_network, lim, consent, approved_config, approved_risk);
                         } else {
-                            self.pending_auto_activate = Some((
-                                self.selected_network,
-                                lim,
-                                consent,
-                                cfg_sha.clone(),
-                                match crate::aegis_sovereign::SovereignRiskPolicy::default().policy_sha3() {
-                                    Ok(digest) => digest,
-                                    Err(error) => {
-                                        self.engine_ipc_notice = Some(format!("Cannot bind activation to risk policy: {error}"));
-                                        return;
-                                    }
-                                },
-                            ));
+                            self.pending_auto_activate = Some((self.selected_network, lim, consent, approved_config, approved_risk));
                             self.spawn_supervised_engine_worker(true);
                         }
                     }
@@ -2497,19 +2482,19 @@ impl Cockpit {
                                 crate::live_gate::restricted_pilot_consent_text(limits)
                             };
                             ui.label(
-                                RichText::new(format!("Verbatim Owner Consent Required:\n{required_consent}"))
+                                RichText::new(format!("Session authorization:\n{required_consent}"))
                                     .monospace()
                                     .small()
                                     .color(AMBER),
                             );
-                            if ui.button("Copy Required Consent Text to Clipboard").clicked() {
-                                ui.ctx().copy_text(required_consent.clone());
+                            if let Some(risk) = &reviewed_risk {
+                                ui.label(format!("Strategy digest: {cfg_sha}"));
+                                ui.label(format!("Risk policy digest: {risk}"));
+                                if ui.button("Approve these session boundaries").clicked() {
+                                    self.pilot_approved_scope = Some((required_consent, cfg_sha.clone(), risk.clone(), limits.clone()));
+                                }
                             }
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.pilot_consent_input)
-                                    .hint_text("Owner must type/paste exact verbatim consent above, then click Start Leviathan")
-                                    .desired_width(520.0),
-                            );
+
                         }
                         Err(err) => {
                             ui.colored_label(Color32::from_rgb(247, 95, 105), format!("Limits invalid: {err}"));

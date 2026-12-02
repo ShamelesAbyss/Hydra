@@ -22,3 +22,10 @@ with the pending approval. Mismatched readiness cancels the request. The command
 bar's emergency suspension also invalidates pending activation. Windows WGPU
 compile check passed. Next verify this policy in a supervised offline walkthrough,
 then address IPC queue saturation and the owner approval UI.
+
+The cockpit now offers explicit approval of reviewed session boundaries instead of
+retyping consent. Approval is consumed on Start and checked against the full limits,
+canonical consent and strategy/risk digests. Activation also requires verified
+wallet discovery and suppresses duplicate pending starts. Windows WGPU compile
+check passed. Run the offline supervised refusal suite and verify the UI with
+changed limits and a worker digest mismatch. Next address emergency queue priority.
