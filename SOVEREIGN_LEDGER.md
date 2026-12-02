@@ -92,3 +92,10 @@ entry and exit fills on the same clock as the engine tick and injected funding.
 Production settlement rules and the assertion are unchanged. Retain existing
 tags. If the v2.2.3 tagged workflow fails too, use a fresh patch tag for the
 corrected release and verify all artifacts before promoting it.
+
+Windows WGPU awakening acceptance passed locally, including ten consecutive
+passes of the corrected settlement case. Follow-up Ubuntu CI exposed a separate
+Watchdog timing issue in the test: it asserted before the periodically scheduled
+revocation completed. The test now polls within a bounded deadline and still
+requires revocation and a Watchdog block reason. The original v2.2.3 release run
+passed Windows tests and proceeded to the optimized WGPU build.

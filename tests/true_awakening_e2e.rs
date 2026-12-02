@@ -1275,15 +1275,21 @@ async fn watchdog_death_or_stale_heartbeat_revokes_pilot_and_fault_matrix_holds_
     .unwrap();
     assert!(act.ok, "activation failed: {}", act.message);
 
-    // Wait >1500ms without sending SupervisorHeartbeat -> stale heartbeat revokes pilot
-    tokio::time::sleep(std::time::Duration::from_millis(2_100)).await;
-    let st_stale = EngineIpcClient::send_command(
-        &wr,
-        "sup-death",
-        EngineIpcClient::next_nonce(),
-        EngineControlCommand::GetState,
-    )
-    .unwrap();
+    // Stop heartbeats, then allow the worker's periodic watchdog check to run.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let st_stale = loop {
+        let state = EngineIpcClient::send_command(
+            &wr,
+            "sup-death",
+            EngineIpcClient::next_nonce(),
+            EngineControlCommand::GetState,
+        )
+        .unwrap();
+        if !state.pilot_active || std::time::Instant::now() >= deadline {
+            break state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     assert!(!st_stale.pilot_active, "stale heartbeat must revoke pilot");
     assert!(
         st_stale.entry_block_reason.contains("watchdog"),
