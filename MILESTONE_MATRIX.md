@@ -1,5 +1,13 @@
 # Project Leviathan milestone completion matrix
 
+The v2.2.4 checkpoint advances cockpit, AEGIS and ORACLE integration. The
+cockpit exposes the restricted session gates, uses available collateral when
+proposing limits, and applies a passing research result on its selected network.
+NEXUS settlement and recovery remain mandatory engine checks. The next work is
+automated genuine paper lifecycle collection, isolated Testnet proof when the
+owner authorizes that network, and clean-profile GUI activation verification.
+This checkpoint does not close any original major milestone.
+
 This is the current acceptance ledger, not a release counter. Reviewed against the
 owner's original directive (sections 7–28 and strategic order in section 30), the
 seven major milestones in IMPLEMENTATION_PLAN.md, actual source and tests through

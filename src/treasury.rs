@@ -1156,6 +1156,8 @@ pub fn propose_financial_boundaries(
     };
     let max_leverage = if network.is_testnet() {
         Decimal::from(3u32)
+    } else if allocated == min_equity {
+        Decimal::ONE
     } else {
         Decimal::from(2u32)
     };
@@ -2062,6 +2064,22 @@ mod tests {
 
     // Well-known deterministic test private key (never holds real funds).
     const TEST_KEY: &str = "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn small_mainnet_boundary_proposal_does_not_require_leverage() {
+        let limits = propose_financial_boundaries(
+            TradingNetwork::Mainnet,
+            "0x1111111111111111111111111111111111111111",
+            Decimal::new(1988, 2),
+            Default::default(),
+            "",
+        )
+        .unwrap();
+        assert_eq!(limits.max_leverage, Decimal::ONE);
+        assert_eq!(limits.max_order_notional_usd, Decimal::from(10u32));
+        assert_eq!(limits.max_aggregate_exposure_usd, Decimal::from(10u32));
+        assert_eq!(limits.max_concurrent_positions, 1);
+    }
 
     #[test]
     fn secret_string_redacts_debug_and_validates_wallet_identity() {

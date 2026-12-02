@@ -1,3 +1,11 @@
+## 2.2.4 — Restricted Activation Preparation
+
+- Added mode-specific preparation and visible next actions for missing evidence.
+- Stacked Treasury mode cards and wrapped supervision controls.
+- Kept rejected and cross-network research results out of Mainnet deployment.
+- Used available capital and a 1x leverage cap for the minimum Mainnet proposal.
+- Stabilized settlement and Watchdog acceptance fixtures.
+
 ## 2.2.3 — Remove Operational Friction
 
 - Separate signed updates from explicit checksum-only installation for unsigned official GitHub packages.

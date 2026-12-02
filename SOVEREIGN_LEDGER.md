@@ -99,3 +99,34 @@ Watchdog timing issue in the test: it asserted before the periodically scheduled
 revocation completed. The test now polls within a bounded deadline and still
 requires revocation and a Watchdog block reason. The original v2.2.3 release run
 passed Windows tests and proceeded to the optimized WGPU build.
+
+GitHub published v2.2.3 with seven assets, including the Evolution manifest.
+The standalone Windows executable matched the published SHA-256
+`f351a38c2a68a019d87a00649248c3a09fda55ae992214ff5b892fa50e8211b2`.
+All four jobs passed on main at `4372f58`.
+
+### Restricted Mainnet activation preparation
+
+- Treasury verification establishes the wallet and available capital. It does
+  not establish settlement, a profitable strategy, or permission to trade.
+- The production worker validates the protected signer, account, reviewed
+  policy and strategy digests, explicit boundaries, live Watchdog, and
+  suspension state. It checks the build-bound TrustStore directly for
+  Historical OOS, Public Paper Lifecycle, and Testnet Execution Proof. The
+  older EvidenceRegistry checklist does not authorize production grants.
+- Prepare Leviathan now exposes each TrustStore result and the associated
+  action. Historical research can run from the main control panel, and a
+  rejected Mainnet result or a result from another network cannot replace the
+  active strategy. Public paper evidence comes from a clean stopped service
+  with at least three committed cycles. Testnet proof requires its own
+  authorized wallet and the dedicated Testnet control.
+- An observation worker cannot receive a restricted grant. The cockpit
+  explains when a connected worker must shut down before activation. The
+  worker keeps authoritative recovery and settlement checks in force.
+- Suggested boundaries use the lower of verified equity and withdrawable
+  collateral. The minimum-capital Mainnet proposal uses a 1x limit.
+  Order precision, protection and available margin still govern admission.
+- Remaining: automatically coordinate paper evidence collection and refresh,
+  verify the preparation and activation transitions end to end in the
+  Windows cockpit, and independently verify a new release. Unattended
+  certification remains pending.

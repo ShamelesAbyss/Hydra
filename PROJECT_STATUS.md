@@ -1,5 +1,11 @@
 # HYDRA — Project Leviathan engineering handoff
 
+The v2.2.4 activation preparation checkpoint makes the restricted grant
+prerequisites visible in the cockpit and separates evidence readiness from
+owner authorization. The latest verified public release at preparation time is
+v2.2.3. See the [Sovereign ledger](SOVEREIGN_LEDGER.md) for activation gate
+coverage and the remaining automation and validation work.
+
 ## Recovery identity
 
 - Version and current public release tag: **v2.0.1** (`v2.0.1 | THE AWAKENING — RESTRICTED MONITORED MAINNET PILOT (LOCKED QUALIFICATION BUILD)`) on `main` (supersedes unpublished tag `v2.0.0` at `e1b5144d5b231d8b1b834c3ea87200025bf321fb` after fixing the Linux-only `account_stream` test poll race).

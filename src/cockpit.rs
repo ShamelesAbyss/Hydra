@@ -1486,7 +1486,7 @@ impl Cockpit {
         let Some(prof) = self.treasury.profile().cloned() else {
             return;
         };
-        let Some(equity) = self.treasury.discovered_equity_usd() else {
+        let Some(available_capital) = self.treasury.discovered_available_capital_usd() else {
             return;
         };
         let instruments = self.treasury.discovered_instruments();
@@ -1498,7 +1498,7 @@ impl Cockpit {
             "{}:{}:{}:{:?}:{}",
             self.selected_network.slug(),
             prof.dedicated_wallet_address,
-            equity.normalize(),
+            available_capital.normalize(),
             instruments,
             self.pilot_strategy_id_input
         );
@@ -1509,7 +1509,7 @@ impl Cockpit {
         match crate::treasury::propose_financial_boundaries(
             self.selected_network,
             &prof.dedicated_wallet_address,
-            equity,
+            available_capital,
             inst,
             &self.pilot_strategy_id_input,
         ) {
@@ -1517,9 +1517,9 @@ impl Cockpit {
                 self.apply_proposed_limits(&lim);
                 self.boundaries_proposed_for_wallet = Some(tag);
                 self.engine_ipc_notice = Some(format!(
-                    "Auto-proposed conservative {} boundaries from discovered ${:.2} USD equity.",
+                    "Auto-proposed conservative {} boundaries from ${:.2} USD available capital.",
                     self.selected_network.label(),
-                    equity
+                    available_capital
                 ));
             }
             Err(e) => {
@@ -1664,18 +1664,29 @@ impl Cockpit {
             if let Ok(res) = rx.try_recv() {
                 self.auto_research_rx = None;
                 match res {
-                    Ok(out) => {
-                        if let Ok(cfg) = crate::fang_engine::UnifiedStrategyConfig::load_artifact(
-                            &out.strategy_artifact_path,
-                        ) {
-                            self.treasury.set_selected_strategy_artifact(
-                                &out.strategy_artifact_path,
-                                cfg,
-                                out.recommended_config_sha3.clone(),
-                            );
+                    Ok(out) if out.network == self.selected_network => {
+                        if self.selected_network.is_testnet() || out.qualified_for_mainnet {
+                            if let Ok(cfg) =
+                                crate::fang_engine::UnifiedStrategyConfig::load_artifact(
+                                    &out.strategy_artifact_path,
+                                )
+                            {
+                                self.treasury.set_selected_strategy_artifact(
+                                    &out.strategy_artifact_path,
+                                    cfg,
+                                    out.recommended_config_sha3.clone(),
+                                );
+                                self.pilot_approved_scope = None;
+                            }
                         }
                         self.engine_ipc_notice = Some(out.explanation.clone());
                         self.last_research_outcome = Some(out);
+                    }
+                    Ok(out) => {
+                        self.engine_ipc_notice = Some(format!(
+                            "{} research finished. Its result was not applied to this network.",
+                            out.network.label()
+                        ));
                     }
                     Err(e) => {
                         self.engine_ipc_notice = Some(format!("Autonomous research stopped: {e}"));
@@ -1760,7 +1771,10 @@ impl Cockpit {
                 match msg.result {
                     Ok(resp) => {
                         let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
-                        let ready_to_activate = sup_ready && resp.ok && !resp.emergency_suspended;
+                        let ready_to_activate = sup_ready
+                            && resp.ok
+                            && !resp.emergency_suspended
+                            && !resp.account_masked.is_empty();
                         let deployed_strategy = resp.deployed_strategy_config_sha3.clone();
                         let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
@@ -2186,14 +2200,85 @@ impl Cockpit {
                 && !self.treasury.is_suspended();
             let built_limits = self.build_owner_pilot_limits();
 
+            ui.separator();
+            section_title(ui, "PREPARE LEVIATHAN", CYAN);
+            ui.label(if treasury_ok {
+                "Treasury verified and authorized for the selected network."
+            } else {
+                "Complete wallet verification, authorization and risk acknowledgment in Treasury."
+            });
+            if !treasury_ok && ui.button("Open selected network Treasury").clicked() {
+                self.open_workspace(Workspace::Treasury);
+            }
+            if self.selected_network.is_mainnet() {
+                ui.label("Restricted Mainnet sessions require current strategy, paper lifecycle and Testnet evidence. Unattended Mainnet certification is a separate gate.");
+                for status in &trusted.statuses {
+                    use crate::trusted_evidence::TrustedEvidenceKind;
+                    let (label, next_action) = match status.kind {
+                        TrustedEvidenceKind::HistoricalOosQualification => (
+                            "Historical strategy",
+                            "Prepare Mainnet runs the historical strategy laboratory.",
+                        ),
+                        TrustedEvidenceKind::PublicPaperLifecycle => (
+                            "Public paper lifecycle",
+                            "Start the Synapse public-market paper service below, let it commit at least three cycles, then stop it cleanly.",
+                        ),
+                        TrustedEvidenceKind::TestnetExecutionProof => (
+                            "Testnet execution",
+                            "Select Testnet, authorize its dedicated wallet and run Automated Testnet Proof.",
+                        ),
+                    };
+                    ui.label(format!(
+                        "{label} · {} · {}",
+                        if status.satisfied { "Verified" } else { "Required" },
+                        status.reason,
+                    ));
+                    if !status.satisfied {
+                        ui.label(RichText::new(next_action).small().color(AMBER));
+                    }
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if self.selected_network.is_mainnet()
+                    && ui
+                        .add_enabled(
+                            self.auto_research_rx.is_none(),
+                            egui::Button::new("Prepare Mainnet"),
+                        )
+                        .on_disabled_hover_text("Historical qualification is running. Check Active Tasks for progress.")
+                        .clicked()
+                {
+                    self.maybe_auto_propose_limits(false);
+                    self.start_autonomous_research(ui.ctx());
+                }
+                if self.engine_ipc_state.is_none()
+                    && ui.button("Start Safe Observation").clicked()
+                {
+                    self.spawn_supervised_engine_worker(false);
+                }
+            });
+
             // Unified Operational Controls Bar
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let start_label = if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {
                     format!("Leviathan Active ({})", self.selected_network.label())
+                } else if self.selected_network.is_testnet() {
+                    "Activate Testnet Sandbox".into()
                 } else {
-                    format!("Start Leviathan ({})", self.selected_network.label())
+                    "Activate Restricted Mainnet Pilot".into()
                 };
+                let worker_compatible = self.engine_ipc_state.as_ref().is_none_or(|state| {
+                    state.ok
+                        && !state.emergency_suspended
+                        && state.supervisor_pid.is_some()
+                        && state.supervisor_alive
+                        && !state.account_masked.is_empty()
+                        && state.deployed_strategy_config_sha3 == cfg_sha
+                });
+                if !worker_compatible {
+                    ui.colored_label(AMBER, "The connected worker cannot activate this session. Review recovery status and use Graceful Shutdown before starting a new worker.");
+                }
                 let (can_start_click, start_block_hint) = match &built_limits {
                     Ok(lim) => {
                         let req_consent = if self.selected_network.is_testnet() {
@@ -2213,13 +2298,19 @@ impl Cockpit {
                         let hint = if !treasury_ok {
                             format!("Authorize {} wallet in Treasury first", self.selected_network.label())
                         } else if !net_gate_ok {
-                            "Mainnet requires passing TrustStore OOS & Testnet qualification first".into()
+                            "Complete the missing strategy, public paper or Testnet evidence listed in Prepare Leviathan.".into()
+                        } else if already_active {
+                            "A supervised session is active on this network.".into()
+                        } else if self.pending_auto_activate.is_some() {
+                            "Waiting for the supervised worker to connect.".into()
+                        } else if !worker_compatible {
+                            "Review the connected worker's recovery state and request Graceful Shutdown before starting a replacement.".into()
                         } else if !consent_ok {
                             "Review and approve the current session boundaries below".into()
                         } else {
                             "Launch WatchdogSupervisor + EngineWorker & authorize autonomous operation".into()
                         };
-                        (!already_active && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
+                        (!already_active && worker_compatible && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
                     }
                     Err(e) => (false, format!("Invalid limits: {e}")),
                 };
@@ -2316,10 +2407,10 @@ impl Cockpit {
                 }
             });
 
-            // Autonomous Research, Auto Testnet Proof & Fallback Observation Launcher
+            // Testnet preparation and supervised worker controls.
             ui.horizontal_wrapped(|ui| {
                 let res_busy = self.auto_research_rx.is_some();
-                if ui
+                if self.selected_network.is_testnet() && ui
                     .add_enabled(
                         !res_busy,
                         egui::Button::new("Run Autonomous Research & Qualification"),
@@ -2341,9 +2432,6 @@ impl Cockpit {
                     {
                         self.start_auto_testnet_proof(ui.ctx());
                     }
-                }
-                if self.engine_ipc_state.is_none() && ui.button("Start Safe OBSERVATION Worker").clicked() {
-                    self.spawn_supervised_engine_worker(false);
                 }
                 if ui.button("Refresh Engine State").clicked() {
                     self.send_engine_ipc_command(crate::engine_ipc::EngineControlCommand::GetState);
@@ -2386,7 +2474,7 @@ impl Cockpit {
             }
 
             if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Session ID:").small().color(MUTED));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.engine_pilot_session_input)
@@ -4273,8 +4361,10 @@ impl eframe::App for Cockpit {
                         "SUSPENDED / ALL NEW TRADING BLOCKED"
                     } else if self.active_jobs() > 0 {
                         "LOCAL RESEARCH / ENGINE LINK UNVERIFIED"
+                    } else if self.engine_ipc_state.as_ref().is_some_and(|state| state.pilot_active) {
+                        "SUPERVISED SESSION ACTIVE"
                     } else if self.treasury.is_venue_verified() {
-                        "TREASURY VERIFIED / LIVE CERTIFICATION PENDING"
+                        "TREASURY VERIFIED / REVIEW ACTIVATION READINESS"
                     } else if self.snapshot.is_some() {
                         "LOCAL HISTORY / EXECUTION READINESS UNVERIFIED"
                     } else {

@@ -1,4 +1,12 @@
-# Release verification — 2.0.1
+# Release verification
+
+GitHub released v2.2.3 after passing the tagged Linux, Windows and audit jobs.
+The standalone Windows SHA-256 matched the published manifest. Follow-up main
+CI passed on `4372f58`, including the Windows desktop and Ubuntu headless jobs.
+The focused `small_mainnet_boundary_proposal_does_not_require_leverage` test
+passed locally. The v2.2.4 cockpit changes require exact-commit verification.
+
+## Release verification — 2.0.1
 
 All **552 offline desktop-wgpu all-target tests pass** on Windows (`cargo test --locked --features desktop-wgpu --all-targets`) and all **506 offline headless all-target tests pass** on both Windows and WSL Ubuntu Linux (`cargo test --locked --all-targets`, including `tests/awakening_acceptance.rs` 2/2, `tests/equilibrium_e2e.rs` 2/2, `tests/monitored_pilot_suite.rs` 2/2, `tests/sentinel_faults.rs` 3/3, `tests/convergence_e2e.rs` 2/2, `tests/fang_parity.rs` 1/1, `tests/sovereignty_suite.rs`, `tests/immortality_suite.rs`, `tests/live_gate_adversarial.rs`, and `tests/hyperliquid_conformance.rs`). `v2.0.1` fixes a Linux test-only polling race in `account_stream::tests::private_account_stream_ingests_dedups_and_flags_reconnect_gap` (observed on unpublished tag `v2.0.0`, verified 5/5 stress pass on Linux and Windows with zero runtime code change). 5x stress loops on `awakening_acceptance`, `monitored_pilot_suite`, `sentinel_faults`, and `engine_ipc` passed 5/5. `hydra --no-banner pilot-readiness --json` and `certification-status --json` fail closed (`eligible: false`, `execution_tier: "dormant"`, `unattended_awakened_eligible: false`).
 

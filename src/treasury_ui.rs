@@ -253,8 +253,10 @@ impl TreasuryWorkspace {
         self.wallet_auth_checked = self.profile.as_ref().is_some_and(|p| p.wallet_authorized);
     }
 
-    pub fn discovered_equity_usd(&self) -> Option<rust_decimal::Decimal> {
-        self.verification.as_ref().map(|v| v.account_equity_usd)
+    pub fn discovered_available_capital_usd(&self) -> Option<rust_decimal::Decimal> {
+        self.verification
+            .as_ref()
+            .map(|v| v.account_equity_usd.min(v.withdrawable_collateral_usd))
     }
 
     pub fn discovered_instruments(&self) -> Vec<String> {
@@ -1212,7 +1214,8 @@ impl TreasuryWorkspace {
                 .color(AMETHYST),
         );
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
+        let mode_card_width = (ui.available_width() - 18.0).max(1.0);
+        ui.vertical(|ui| {
             for mode in OperationalMode::ALL {
                 let selected = self.mode == mode;
                 let color = mode_color(mode);
@@ -1234,14 +1237,10 @@ impl TreasuryWorkspace {
                     .corner_radius(6)
                     .inner_margin(8)
                     .show(ui, |ui| {
-                        ui.set_min_width(175.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(mode.label()).monospace().strong().color(color));
-                            if opens_activation {
-                                badge(ui, "OPEN ACTIVATION", GOLD);
-                            }
-                        });
-                        ui.label(RichText::new(if opens_activation { "Review limits and supervised engine readiness" } else { mode.summary() }).small().color(MUTED));
+                        ui.set_width(mode_card_width);
+                        let label = if opens_activation { "ACTIVATION WORKFLOW" } else { mode.label() };
+                        ui.label(RichText::new(label).monospace().strong().color(color));
+                        ui.label(RichText::new(if opens_activation { "Prepare and review supervised sessions" } else { mode.summary() }).small().color(MUTED));
                     });
                 let click = ui.interact(
                     resp.response.rect,
@@ -1285,8 +1284,7 @@ impl TreasuryWorkspace {
         let active_cfg_sha = self.selected_strategy_config_sha3();
         let using_default_cfg = self.is_using_default_strategy_config();
         let trusted = self.cached_trusted_readiness(ui.ctx());
-        let pilot_ready =
-            trusted.all_satisfied && self.is_wallet_configured() && !self.is_suspended();
+        let evidence_ready = trusted.all_satisfied;
 
         egui::Frame::new()
             .fill(SURFACE)
@@ -1394,7 +1392,7 @@ impl TreasuryWorkspace {
             .fill(DEEP)
             .stroke(Stroke::new(
                 1.0,
-                if pilot_ready {
+                if evidence_ready {
                     EMERALD.gamma_multiply(0.6)
                 } else {
                     GOLD.gamma_multiply(0.5)
@@ -1410,21 +1408,21 @@ impl TreasuryWorkspace {
                             .monospace()
                             .size(11.0)
                             .strong()
-                            .color(if pilot_ready { EMERALD } else { GOLD }),
+                            .color(if evidence_ready { EMERALD } else { GOLD }),
                     );
                     badge(
                         ui,
-                        if pilot_ready {
-                            "PILOT ELIGIBLE (REQUIRES EXPLICIT GRANT)"
+                        if evidence_ready {
+                            "EVIDENCE VERIFIED"
                         } else {
-                            "PILOT LOCKED (INCOMPLETE EVIDENCE)"
+                            "EVIDENCE INCOMPLETE"
                         },
-                        if pilot_ready { EMERALD } else { GOLD },
+                        if evidence_ready { EMERALD } else { GOLD },
                     );
                 });
                 ui.label(
                     RichText::new(format!(
-                        "Build: {} · Strategy Config Digest: {} · Eligibility NEVER activates trading automatically; explicit owner limits & verbatim consent are always required per session.",
+                        "Build: {} · Strategy Config Digest: {} · Use the activation workflow to check wallet and worker readiness and approve session limits.",
                         trusted.build_identity,
                         &trusted.strategy_config_sha3[..16.min(trusted.strategy_config_sha3.len())],
                     ))
