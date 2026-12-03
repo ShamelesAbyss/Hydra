@@ -614,3 +614,11 @@ The startup-failure handoff was also exercised with verified release
 binaries and mocked launches. When the replacement's rollback copy was
 deliberately damaged, the script restored v2.2.6 from the verified backup,
 retained the rejected v2.2.8 binary, and wrote a recovery diagnostic.
+
+### Post-v2.2.8 Windows regression
+
+All 592 Windows desktop all-targets tests passed on `1c1fabe` in an
+isolated profile. The run covers the current Testnet quantity and
+protective-order evidence gates, the wallet-refresh activation sequence,
+and the Evolution handoff state tests. It does not provide funded
+activation, exchange-backed Testnet execution or native frame pacing data.
