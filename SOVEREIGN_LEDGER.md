@@ -603,3 +603,9 @@ matched the independently verified SHA-256, and classified it as eligible
 for the owner-approved checksum-only fallback. Signed automatic installation
 remained unavailable. The verification did not apply the update or open the
 cockpit.
+
+A Windows handoff probe exercised the successful replacement path using
+independently verified v2.2.6 and v2.2.8 release binaries in a temporary
+directory. The installed slot matched v2.2.8, the rollback slot matched
+v2.2.6, and the script requested exactly one mocked restart. No installed
+application or user data was touched.
