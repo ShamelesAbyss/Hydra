@@ -672,3 +672,12 @@ profile. The fixture paths cover supervised activation, consent and
 Watchdog denials, controlled close, settlement-driven learning, and
 Testnet lifecycle and wallet ownership. These results are from controlled
 transports and do not certify exchange execution or funded activation.
+
+### Published Windows cockpit startup
+
+The checksum-verified v2.2.8 standalone initialized a dormant SQLite
+history in a new Windows profile. SQLite quick_check returned ok. With
+WGPU requested and reduced motion enabled, Windows reported a responsive
+HYDRA — PROJECT LEVIATHAN window. The smoke test closed its own process
+after observing startup. Interactive controls and frame pacing under load
+were outside this check.
