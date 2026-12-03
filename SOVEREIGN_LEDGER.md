@@ -718,3 +718,13 @@ IPC. Cross-market correlation work now runs only when an entry candidate
 reaches risk evaluation with another symbol in the portfolio. The result
 is shared across candidates in the same tick, and missing correlations
 retain their conservative fallback.
+
+### Independent qualification refresh
+
+After Awaken Leviathan starts preparation, historical research and Mainnet
+public-paper evidence maintain separate refresh deadlines. A running
+research job no longer postpones a due paper check. If TrustStore readiness
+is still loading, the paper scheduler rechecks in five seconds instead of
+waiting another full preparation interval. Network changes, suspension and
+manual shutdown still clear the schedule. This job collects public-market
+simulation evidence and does not submit exchange orders.

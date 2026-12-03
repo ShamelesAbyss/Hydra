@@ -397,6 +397,7 @@ struct BoundaryProposal {
 }
 
 const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const PAPER_READINESS_RECHECK: Duration = Duration::from_secs(5);
 
 fn worker_activation_hold(
     state: &crate::engine_ipc::EngineControlResponse,
@@ -560,6 +561,7 @@ pub struct Cockpit {
     stop_workers: Arc<AtomicBool>,
     auto_research_rx: Option<ResearchJob>,
     next_preparation_cycle: Option<Instant>,
+    next_paper_preparation_cycle: Option<Instant>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
     auto_testnet_proof_note: Option<String>,
@@ -835,6 +837,7 @@ impl Cockpit {
             stop_workers,
             auto_research_rx: None,
             next_preparation_cycle: None,
+            next_paper_preparation_cycle: None,
             last_research_outcome: None,
             auto_testnet_proof_rx: None,
             auto_testnet_proof_note: None,
@@ -1614,6 +1617,7 @@ impl Cockpit {
         self.engine_ipc_poll_in_flight = false;
         self.pending_auto_activate = None;
         self.next_preparation_cycle = None;
+        self.next_paper_preparation_cycle = None;
         self.pilot_approved_scope = None;
         self.boundaries_proposed_for_wallet = None;
         self.last_research_outcome = None;
@@ -2152,38 +2156,48 @@ impl Cockpit {
     fn poll_preparation_schedule(&mut self, now: Instant, ctx: &egui::Context) {
         if self.treasury.is_suspended() {
             self.next_preparation_cycle = None;
+            self.next_paper_preparation_cycle = None;
             return;
         }
-        if self.next_preparation_cycle.is_none_or(|due| now < due)
-            || self
-                .last_resource_snap
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.throttle.pause_background_research)
-            || self.auto_research_rx.is_some()
-        {
-            return;
-        }
-        self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
-        if !self
-            .engine_ipc_state
+        if self
+            .last_resource_snap
             .as_ref()
-            .is_some_and(|state| state.pilot_active)
+            .is_some_and(|snapshot| snapshot.throttle.pause_background_research)
         {
-            self.start_autonomous_research(ctx, false, self.strategy_scope_in_use());
+            return;
         }
-        if self.selected_network.is_mainnet()
-            && self
-                .treasury
-                .cached_trusted_readiness(ctx)
-                .statuses
-                .iter()
-                .any(|status| {
-                    status.kind
-                        == crate::trusted_evidence::TrustedEvidenceKind::PublicPaperLifecycle
-                        && !status.satisfied
-                })
+        if self.next_preparation_cycle.is_some_and(|due| now >= due)
+            && self.auto_research_rx.is_none()
         {
-            self.start_auto_public_paper(ctx);
+            self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
+            if !self
+                .engine_ipc_state
+                .as_ref()
+                .is_some_and(|state| state.pilot_active)
+            {
+                self.start_autonomous_research(ctx, false, self.strategy_scope_in_use());
+            }
+        }
+
+        if !self.selected_network.is_mainnet()
+            || self
+                .next_paper_preparation_cycle
+                .is_none_or(|due| now < due)
+            || self.auto_public_paper_rx.is_some()
+        {
+            return;
+        }
+        let readiness = self.treasury.cached_trusted_readiness(ctx);
+        if let Some(status) = readiness.statuses.iter().find(|status| {
+            status.kind == crate::trusted_evidence::TrustedEvidenceKind::PublicPaperLifecycle
+        }) {
+            self.next_paper_preparation_cycle = Some(now + PREPARATION_INTERVAL);
+            if !status.satisfied {
+                self.start_auto_public_paper(ctx);
+            }
+        } else {
+            // TrustStore reads complete in a background worker.
+            self.next_paper_preparation_cycle = Some(now + PAPER_READINESS_RECHECK);
         }
     }
 
@@ -2891,7 +2905,9 @@ impl Cockpit {
                     })
                     .clicked()
                 {
-                    self.next_preparation_cycle = Some(Instant::now() + PREPARATION_INTERVAL);
+                    let next_cycle = Instant::now() + PREPARATION_INTERVAL;
+                    self.next_preparation_cycle = Some(next_cycle);
+                    self.next_paper_preparation_cycle = Some(next_cycle);
                     if !can_start_click {
                         if !self.treasury.is_wallet_configured() {
                             self.open_workspace(Workspace::Treasury);
@@ -2970,6 +2986,7 @@ impl Cockpit {
                 {
                     let n = self.task_registry.stop_nonessential_tasks();
                     self.next_preparation_cycle = None;
+                    self.next_paper_preparation_cycle = None;
                     self.engine_ipc_notice = Some(format!(
                         "Stopped {n} non-essential background task(s); essential engine & protective stops remain untouched."
                     ));
@@ -2984,6 +3001,7 @@ impl Cockpit {
                 {
                     self.pending_auto_activate = None;
                     self.next_preparation_cycle = None;
+                    self.next_paper_preparation_cycle = None;
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::GracefulShutdown,
                     );
