@@ -46,6 +46,12 @@ pub struct TestnetQualifyReport {
     pub requested_notional_usd: f64,
     pub min_notional_usd: String,
     pub entry_fill_verified: bool,
+    #[serde(default)]
+    pub expected_fill_qty: Option<Decimal>,
+    #[serde(default)]
+    pub observed_entry_qty: Option<Decimal>,
+    #[serde(default)]
+    pub observed_close_qty: Option<Decimal>,
     pub stop_readback_verified: bool,
     pub stop_replace_verified: bool,
     pub restart_reconciliation_verified: bool,
@@ -284,6 +290,9 @@ pub async fn run_testnet_scenario(
         requested_notional_usd: params.requested_max_notional_usd,
         min_notional_usd: c.min_notional_usd.to_string(),
         entry_fill_verified: false,
+        expected_fill_qty: None,
+        observed_entry_qty: None,
+        observed_close_qty: None,
         stop_readback_verified: false,
         stop_replace_verified: false,
         restart_reconciliation_verified: false,
@@ -306,6 +315,7 @@ pub async fn run_testnet_scenario(
 
         // Place native reduce_only stop & verify via read-back.
         let filled_dec = Decimal::try_from(buy_res.filled_size).context("invalid filled size")?;
+        report.expected_fill_qty = Some(filled_dec);
         let trig_1 = Decimal::try_from((snap.mid * 0.96).max(0.1))?.round_dp(2);
         let stop_1 = ProtectiveOrderSpec {
             cloid: uuid::Uuid::new_v4().to_string(),
@@ -460,6 +470,8 @@ pub async fn run_testnet_scenario(
             .await?;
         let entry_qty = confirmed_fill_quantity(&fills, &buy_intent, &buy_res);
         let close_qty = confirmed_fill_quantity(&fills, &close_intent, &close_res);
+        report.observed_entry_qty = Some(entry_qty);
+        report.observed_close_qty = Some(close_qty);
         report.entry_fill_verified = entry_qty == filled_dec;
         report.close_verified = close_qty == filled_dec;
         ensure!(

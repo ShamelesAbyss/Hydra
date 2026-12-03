@@ -578,3 +578,11 @@ The proof now verifies entry and close quantities from the same final
 exchange fill read-back. Both sides must match the expected quantity
 without counting duplicates. Fill read-back follows position and
 protective-order cleanup so missing proof does not delay those actions.
+
+### Testnet artifact quantity verification
+
+Testnet proof artifacts now retain the expected quantity and the observed
+entry and close quantities. TrustStore requires all three to match, along
+with successful execution and protective-stop replacement. The offline
+fixture exercises mismatched quantities and an unsuccessful stop replacement
+even when the other flags claim success.

@@ -485,8 +485,10 @@ impl TrustStore {
                 );
                 for flag in [
                     "scenario_passed",
+                    "executed_mutations",
                     "entry_fill_verified",
                     "stop_readback_verified",
+                    "stop_replace_verified",
                     "restart_reconciliation_verified",
                     "close_verified",
                     "stop_cancel_verified",
@@ -497,6 +499,19 @@ impl TrustStore {
                         "testnet artifact flag '{flag}' not true"
                     );
                 }
+                let quantity = |field: &str| {
+                    v.get(field).cloned().and_then(|value| {
+                        serde_json::from_value::<rust_decimal::Decimal>(value).ok()
+                    })
+                };
+                let expected = quantity("expected_fill_qty")
+                    .filter(|value| *value > rust_decimal::Decimal::ZERO)
+                    .context("testnet artifact lacks a positive expected fill quantity")?;
+                ensure!(
+                    quantity("observed_entry_qty") == Some(expected)
+                        && quantity("observed_close_qty") == Some(expected),
+                    "testnet artifact entry and close quantities must match the expected quantity"
+                );
             }
         }
         Ok(())
@@ -613,6 +628,49 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn testnet_artifact_rejects_incomplete_fill_quantity_even_with_passing_flags() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TrustStore::at_root(root.path());
+        let mut artifact = serde_json::json!({
+            "environment": "HyperliquidTestnet",
+            "scenario_passed": true,
+            "executed_mutations": true,
+            "entry_fill_verified": true,
+            "stop_readback_verified": true,
+            "stop_replace_verified": true,
+            "restart_reconciliation_verified": true,
+            "close_verified": true,
+            "stop_cancel_verified": true,
+            "zero_residual_exposure": true,
+            "expected_fill_qty": "0.002",
+            "observed_entry_qty": "0.002",
+            "observed_close_qty": "0.001"
+        });
+        let now = chrono::Utc::now().timestamp_millis();
+        let binding = DeploymentBinding::current("n/a");
+        let verify = |value: &serde_json::Value| {
+            let bytes = serde_json::to_vec(value).unwrap();
+            let record = store
+                .record_checked(
+                    TrustedEvidenceKind::TestnetExecutionProof,
+                    &bytes,
+                    "n/a",
+                    "offline-quantity-fixture",
+                    true,
+                    "offline quantity fixture",
+                    now,
+                )
+                .unwrap();
+            store.verify_bundle(&record, &bytes, &binding, now)
+        };
+        assert!(verify(&artifact).is_err());
+        artifact["observed_close_qty"] = serde_json::json!("0.002");
+        assert!(verify(&artifact).is_ok());
+        artifact["stop_replace_verified"] = serde_json::json!(false);
+        assert!(verify(&artifact).is_err());
+    }
 
     #[test]
     fn simultaneous_first_use_shares_one_trust_key() {
