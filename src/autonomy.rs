@@ -425,7 +425,7 @@ pub struct AutonomousResearchOutcome {
     pub holdout_return_pct: f64,
     pub wf_mean_oos_pct: f64,
     pub max_drawdown_pct: f64,
-    pub profit_factor: f64,
+    pub profit_factor: Option<f64>,
     pub trades_count: usize,
     pub explanation: String,
     pub blocking_reasons: Vec<String>,
@@ -802,6 +802,7 @@ pub fn evaluate_dataset_autonomously(
         embargo_bars.min(8),
         trust_store,
     )?;
+    ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
     let config_sha3 = best_cfg.config_sha3()?;
     let artifact_path = output_dir.join(format!(
         "autonomous_strategy_{}_{config_sha3}.json",
@@ -814,24 +815,29 @@ pub fn evaluate_dataset_autonomously(
 
     let holdout_return_pct = report_json["portfolio"]["metrics"]["net_return_pct"]
         .as_f64()
-        .unwrap_or(0.0);
+        .context("qualification report omitted holdout return")?;
     let wf_mean_oos_pct = report_json["walk_forward"]["mean_oos_return_pct"]
         .as_f64()
-        .unwrap_or(0.0);
+        .context("qualification report omitted walk-forward return")?;
     let max_drawdown_pct = report_json["portfolio"]["metrics"]["max_drawdown_pct"]
         .as_f64()
-        .unwrap_or(0.0);
-    let profit_factor = report_json["portfolio"]["metrics"]["profit_factor"]
-        .as_f64()
-        .unwrap_or(0.0);
+        .context("qualification report omitted maximum drawdown")?;
+    let profit_factor = report_json["portfolio"]["metrics"]["profit_factor"].as_f64();
     let trades_count = report_json["portfolio"]["metrics"]["trades_count"]
         .as_u64()
-        .unwrap_or(0) as usize;
+        .context("qualification report omitted trade count")? as usize;
 
+    let evidence_recorded = report_json["trusted_evidence_passed"].as_bool() == Some(true)
+        && report_json["trusted_evidence_record_id"].as_str().is_some();
     let (qualified_for_mainnet, verdict_label, blocking_reasons) = match verdict {
-        StrategyAcceptanceVerdict::EligibleForMonitoredPilot { .. } => {
+        StrategyAcceptanceVerdict::EligibleForMonitoredPilot { .. } if evidence_recorded => {
             (true, "QUALIFIED_FOR_PILOT".to_string(), Vec::new())
         }
+        StrategyAcceptanceVerdict::EligibleForMonitoredPilot { .. } => (
+            false,
+            "PASS_WITHOUT_QUALIFICATION_RECORD".into(),
+            vec!["A trusted historical qualification record was not written.".into()],
+        ),
         StrategyAcceptanceVerdict::RejectedKeepDisabled { reasons } => {
             (false, "NO_QUALIFIED_STRATEGY".to_string(), reasons)
         }
@@ -841,13 +847,15 @@ pub fn evaluate_dataset_autonomously(
         format!(
             "Candidate '{best_id}' passed holdout ({holdout_return_pct:+.2}%) and walk-forward OOS ({wf_mean_oos_pct:+.2}%) checks."
         )
+    } else if verdict_label == "PASS_WITHOUT_QUALIFICATION_RECORD" {
+        format!("Candidate '{best_id}' passed the historical checks. Mainnet use requires a trusted qualification record.")
     } else if network.is_testnet() {
         format!(
             "Mainnet OOS criteria not met ({holdout_return_pct:+.2}% holdout, {wf_mean_oos_pct:+.2}% WF OOS); artifact saved for autonomous Testnet sandbox execution only."
         )
     } else {
         format!(
-            "Mainnet remains locked (NO_QUALIFIED_STRATEGY): candidate '{best_id}' returned {holdout_return_pct:+.2}% holdout and {wf_mean_oos_pct:+.2}% WF OOS. Capital preservation active."
+            "Candidate '{best_id}' missed the Mainnet historical thresholds with {holdout_return_pct:+.2}% holdout and {wf_mean_oos_pct:+.2}% walk-forward OOS."
         )
     };
 

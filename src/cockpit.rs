@@ -2825,12 +2825,12 @@ impl Cockpit {
             if let Some(ref res) = self.last_research_outcome {
                 ui.label(
                     RichText::new(format!(
-                        "Research [{}]: {} · Holdout {:+.2}% · WF OOS {:+.2}% · PF {:.2} · DD {:.2}% ({})",
+                        "Research [{}]: {} · Holdout {:+.2}% · WF OOS {:+.2}% · PF {} · DD {:.2}% ({})",
                         res.recommended_strategy_id,
                         res.verdict_label,
                         res.holdout_return_pct,
                         res.wf_mean_oos_pct,
-                        res.profit_factor,
+                        res.profit_factor.map_or_else(|| "unavailable".into(), |pf| format!("{pf:.2}")),
                         res.max_drawdown_pct,
                         res.explanation
                     ))

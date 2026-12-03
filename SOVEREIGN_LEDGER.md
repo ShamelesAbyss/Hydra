@@ -339,3 +339,13 @@ reuse offscreen targets within 32-pixel buckets. The HDR limits remain 2560
 by 1440. The published v2.2.6 packages passed exact-tag CI and all four package
 hashes matched the Evolution manifest. The standalone reported the expected
 version. Comparative Windows frame pacing is still open.
+
+### Research qualification reporting
+
+The engine worker owns recurring shadow research while a supervised grant is
+active. A candidate that passes scientific checks is marked qualified in the
+preparation workflow only if its trusted acceptance record was written. Shadow
+runs report historical results without claiming trading authorization. Missing
+required report metrics now surface as errors, and undefined profit factor is
+shown as unavailable. The research result no longer makes claims about the
+current state of an unrelated supervised session.
