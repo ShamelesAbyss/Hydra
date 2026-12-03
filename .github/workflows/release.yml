@@ -162,7 +162,9 @@ jobs:
           name: release-linux-package
           path: stage/linux
       - uses: dtolnay/rust-toolchain@stable
+        if: vars.HYDRA_RELEASE_PUBLIC_KEY != ''
       - name: Build release signing utility without credentials
+        if: vars.HYDRA_RELEASE_PUBLIC_KEY != ''
         run: cargo build --locked --example sign_release
       - name: Sign standalone artifact using protected release credentials
         shell: pwsh

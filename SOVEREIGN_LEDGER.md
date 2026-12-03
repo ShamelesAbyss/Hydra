@@ -470,3 +470,11 @@ research results invalidate cached evidence and trigger a fresh lookup.
 The isolated Testnet regression opens a disposable fixture wallet, holds its
 worker ownership lock, and confirms the automated proof refuses to start
 with a $19.88 budget before it can create scenario files or contact a venue.
+
+### Release signing build is conditional
+
+The publish job now installs Rust and builds the release-signing utility
+only when a public verification key is configured. It still checks both
+credentials together and rejects a partial configuration. The build step
+receives no private key. Checksum-only releases keep the same package and
+verification steps.
