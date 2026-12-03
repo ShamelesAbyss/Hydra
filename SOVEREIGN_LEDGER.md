@@ -358,3 +358,13 @@ away and back to the same network. Before applying a newly researched
 strategy, the cockpit recomputes the artifact digest and compares it with
 the evaluated configuration. A changed or unreadable artifact leaves the
 current strategy selection in place and asks the owner to rerun preparation.
+
+### Boundary proposals for small accounts
+
+A read-only wallet refresh with unchanged available capital preserves the
+current session boundaries and owner approval. If the previous refresh could
+not find a market that fits, Hydra tries again when fresh prices arrive.
+Changed capital rebuilds the proposal and invalidates its prior approval.
+The cockpit checks network, wallet and signer identity before using a
+discovery snapshot. Activation and execution still check current balances
+and exchange constraints independently.

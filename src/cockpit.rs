@@ -376,6 +376,13 @@ enum ResearchJobResult {
     },
 }
 
+struct BoundaryProposal {
+    wallet: String,
+    capital: rust_decimal::Decimal,
+    discovery_at: String,
+    applied: bool,
+}
+
 const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 fn worker_activation_hold(
@@ -504,7 +511,7 @@ pub struct Cockpit {
         String,
         Instant,
     )>,
-    boundaries_proposed_for_wallet: Option<String>,
+    boundaries_proposed_for_wallet: Option<BoundaryProposal>,
     owner_pause_reason: String,
     pilot_max_capital_usd: String,
     pilot_max_order_usd: String,
@@ -1572,27 +1579,43 @@ impl Cockpit {
     }
 
     fn maybe_auto_propose_limits(&mut self, force: bool) {
-        let Some(prof) = self.treasury.profile().cloned() else {
-            return;
-        };
-        let Some(available_capital) = self.treasury.discovered_available_capital_usd() else {
+        let Some(profile) = self.treasury.profile() else {
             return;
         };
         let Some(discovery) = self.treasury.wallet_discovery() else {
             return;
         };
-        let tag = format!(
-            "{}:{}:{}",
-            self.selected_network.slug(),
-            prof.dedicated_wallet_address,
-            available_capital.normalize(),
-        );
-        if !force && self.boundaries_proposed_for_wallet.as_deref() == Some(tag.as_str()) {
+        let verification = &discovery.verification;
+        if discovery.network != self.selected_network
+            || verification.dedicated_wallet_address != profile.dedicated_wallet_address
+            || verification.derived_signer_address != profile.derived_signer_address
+        {
             return;
         }
-        self.boundaries_proposed_for_wallet = Some(tag);
+        let available_capital = verification
+            .account_equity_usd
+            .min(verification.withdrawable_collateral_usd);
+        if !force
+            && self
+                .boundaries_proposed_for_wallet
+                .as_ref()
+                .is_some_and(|previous| {
+                    previous.wallet == profile.dedicated_wallet_address
+                        && previous.capital == available_capital
+                        && (previous.applied || previous.discovery_at == verification.verified_at)
+                })
+        {
+            return;
+        }
+        let proposal = discovery.suggested_pilot_limits(&self.pilot_strategy_id_input);
+        self.boundaries_proposed_for_wallet = Some(BoundaryProposal {
+            wallet: profile.dedicated_wallet_address.clone(),
+            capital: available_capital,
+            discovery_at: verification.verified_at.clone(),
+            applied: proposal.is_ok(),
+        });
         self.pilot_approved_scope = None;
-        let proposal = match discovery.suggested_pilot_limits(&self.pilot_strategy_id_input) {
+        let proposal = match proposal {
             Ok(proposal) => proposal,
             Err(error) => {
                 self.pilot_symbols_csv.clear();
@@ -4582,7 +4605,6 @@ impl eframe::App for Cockpit {
         }
         let treasury_events = self.treasury.poll(ui.ctx());
         if treasury_events.offering_illuminated {
-            self.boundaries_proposed_for_wallet = None;
             self.offering_pulse_at = Some(frame_start);
         }
         if treasury_events.emergency_suspended {
