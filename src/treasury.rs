@@ -22,7 +22,7 @@ use crate::{
     ownership::canonical_account,
     telemetry::TelemetrySnapshot,
 };
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -1024,41 +1024,51 @@ impl WalletDiscoverySnapshot {
                 proposal.max_aggregate_exposure_usd = minimum_with_fee;
             }
         }
-        proposal.allowed_instruments = self.affordable_symbols(proposal.max_order_notional_usd);
-        ensure!(!proposal.allowed_instruments.is_empty(),
-            "No ranked market fits the ${:.2} order limit at the observed price and lot size, including estimated entry fees.",
-            proposal.max_order_notional_usd);
+        let ranked_minimums: Vec<_> = self.ranked_minimum_order_costs().collect();
+        proposal.allowed_instruments = ranked_minimums
+            .iter()
+            .filter(|(_, cost)| *cost <= proposal.max_order_notional_usd)
+            .take(4)
+            .map(|(symbol, _)| (*symbol).to_owned())
+            .collect();
+        if proposal.allowed_instruments.is_empty() {
+            if let Some((symbol, cost)) = ranked_minimums.iter().min_by_key(|(_, cost)| *cost) {
+                let displayed_cost = cost
+                    .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToPositiveInfinity);
+                bail!(
+                    "No ranked market fits the ${:.2} order limit. At discovery prices, the lowest estimated order cost was ${:.2} for {} after lot rounding and entry fees.",
+                    proposal.max_order_notional_usd, displayed_cost, symbol
+                );
+            }
+            bail!("No ranked market had usable lot and price data. Refresh market discovery before preparing activation.");
+        }
         proposal.validate()?;
         Ok(proposal)
     }
 
-    /// Indicative affordability at discovery marks. Execution still validates
-    /// the actual order price, quantity, collateral and fees independently.
-    fn affordable_symbols(&self, max_notional: Decimal) -> std::collections::BTreeSet<String> {
-        let minimum = Decimal::from(10u32);
-        self.ranked_symbols
-            .iter()
-            .filter_map(|symbol| {
-                let instrument = self
-                    .instruments
-                    .iter()
-                    .find(|market| market.symbol == *symbol)?;
-                let mark = instrument.mark_px?;
-                let lot_notional =
-                    mark.checked_mul(Decimal::new(1, u32::from(instrument.sz_decimals)))?;
-                if lot_notional <= Decimal::ZERO {
-                    return None;
-                }
-                let minimum_order = minimum
-                    .checked_div(lot_notional)?
-                    .ceil()
-                    .checked_mul(lot_notional)?;
-                let with_fee = minimum_order
-                    + crate::execution_recovery::estimated_entry_fee_usd(minimum_order);
-                (with_fee <= max_notional).then(|| symbol.clone())
-            })
-            .take(4)
-            .collect()
+    /// Indicative minimum including fees at discovery marks. Execution still
+    /// checks the actual order price, quantity, collateral and fees.
+    fn ranked_minimum_order_costs(&self) -> impl Iterator<Item = (&str, Decimal)> {
+        self.ranked_symbols.iter().filter_map(|symbol| {
+            let instrument = self
+                .instruments
+                .iter()
+                .find(|market| market.symbol == *symbol)?;
+            let mark = instrument.mark_px?;
+            let lot_size = Decimal::try_new(1, u32::from(instrument.sz_decimals)).ok()?;
+            let lot_notional = mark.checked_mul(lot_size)?;
+            if lot_notional <= Decimal::ZERO {
+                return None;
+            }
+            let minimum_order = Decimal::TEN
+                .checked_div(lot_notional)?
+                .ceil()
+                .checked_mul(lot_notional)?;
+            let with_fee = minimum_order.checked_add(
+                crate::execution_recovery::estimated_entry_fee_usd(minimum_order),
+            )?;
+            Some((symbol.as_str(), with_fee))
+        })
     }
 }
 
@@ -2425,7 +2435,21 @@ mod discovery_constraint_tests {
         assert_eq!(limits.max_order_notional_usd, Decimal::new(1001, 2));
         assert_eq!(limits.max_session_loss_usd, Decimal::new(50, 2));
         assert_eq!(limits.allowed_instruments, ["ETH".into()].into());
-        assert!(snapshot.affordable_symbols(Decimal::TEN).is_empty());
+        assert!(snapshot
+            .ranked_minimum_order_costs()
+            .all(|(_, cost)| cost > Decimal::TEN));
+
+        let mut btc_only = snapshot;
+        btc_only.ranked_symbols.retain(|symbol| symbol == "BTC");
+        let error = btc_only.suggested_pilot_limits("").unwrap_err().to_string();
+        assert!(
+            error.contains("lowest estimated order cost was $10.51 for BTC"),
+            "{error}"
+        );
+
+        btc_only.ranked_symbols.clear();
+        let error = btc_only.suggested_pilot_limits("").unwrap_err().to_string();
+        assert!(error.contains("Refresh market discovery"), "{error}");
     }
 
     #[test]

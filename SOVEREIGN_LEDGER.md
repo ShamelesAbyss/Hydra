@@ -746,3 +746,11 @@ public checksums. On Windows, the workflow block accepted a package made
 with the verified v2.2.8 executable and rejected a fixture whose portable
 executable differed from its standalone copy. No release was published by
 these checks.
+
+### Small-wallet market eligibility messages
+
+When no ranked market fits the suggested order ceiling, Treasury reports
+the lowest estimated cost after lot rounding and entry fees. When ranked
+lot or price data is unavailable, it directs the owner to refresh market
+discovery. The $19.88 regression covers both cases alongside the existing
+fee-inclusive ETH sizing check. These are controlled market fixtures.
