@@ -416,3 +416,10 @@ no entry candidate or when no market snapshot was available. FANG rejection
 messages describe the specific scope, signal or budget condition in the
 cockpit. The existing bounded decision feed suppresses identical consecutive
 messages.
+
+### Shadow research resumes after load interruptions
+
+The supervised worker can retry a research cycle one minute after canceling
+it for a slow engine tick. The retry waits for capacity, for the previous
+job to exit, and for the same active grant and Watchdog supervision. A
+canceled or replaced grant still clears that schedule.

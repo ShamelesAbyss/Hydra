@@ -29,6 +29,7 @@ use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
 const SHADOW_RESEARCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const SHADOW_RESEARCH_LOAD_RETRY: Duration = Duration::from_secs(60);
 const MAX_ACTIVATION_TICK_AGE_MS: i64 = 30_000;
 
 pub(crate) fn activation_tick_is_fresh(last_tick_ms: i64, now_ms: i64) -> bool {
@@ -71,7 +72,14 @@ impl ShadowResearchSchedule {
             self.next_due = session.map(|_| now + SHADOW_RESEARCH_INTERVAL);
             return ShadowResearchAction::Cancel;
         }
-        if session.is_none() || slow_tick {
+        if session.is_none() {
+            return ShadowResearchAction::Cancel;
+        }
+        if slow_tick {
+            if busy {
+                let retry = now + SHADOW_RESEARCH_LOAD_RETRY;
+                self.next_due = self.next_due.map(|due| due.min(retry));
+            }
             return ShadowResearchAction::Cancel;
         }
         if !busy && self.next_due.is_some_and(|due| now >= due) {
@@ -98,6 +106,29 @@ fn shadow_research_waits_for_scope_and_engine_capacity() {
     assert_eq!(schedule.poll(due, Some("session-b"), false, true), Cancel);
     assert_eq!(schedule.poll(due, Some("session-b"), false, false), Wait);
     assert_eq!(schedule.poll(due, None, false, false), Cancel);
+}
+
+#[cfg(test)]
+#[test]
+fn shadow_research_retries_interrupted_cycle_after_load_cools() {
+    use ShadowResearchAction::{Cancel, Start, Wait};
+    let mut schedule = ShadowResearchSchedule::default();
+    let now = tokio::time::Instant::now();
+    let grant = Some("session-a");
+    let due = now + SHADOW_RESEARCH_INTERVAL;
+    assert_eq!(schedule.poll(now, grant, false, false), Cancel);
+    assert_eq!(schedule.poll(due, grant, false, false), Start);
+
+    let interruption = due + Duration::from_secs(1);
+    let retry = interruption + SHADOW_RESEARCH_LOAD_RETRY;
+    assert_eq!(schedule.poll(interruption, grant, true, true), Cancel);
+    assert_eq!(
+        schedule.poll(retry - Duration::from_secs(1), grant, false, false),
+        Wait
+    );
+    assert_eq!(schedule.poll(retry, grant, true, false), Cancel);
+    assert_eq!(schedule.poll(retry, grant, false, true), Wait);
+    assert_eq!(schedule.poll(retry, grant, false, false), Start);
 }
 
 #[derive(Debug, Clone)]
