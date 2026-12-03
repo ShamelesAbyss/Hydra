@@ -573,3 +573,8 @@ fill records after protective-order cleanup and the zero-position check.
 The close receipt alone cannot mark the proof verified. Matching uses the
 venue order ID when available, and duplicate, wrong-side and unrelated
 fills do not contribute to the confirmed quantity.
+
+The proof now verifies entry and close quantities from the same final
+exchange fill read-back. Both sides must match the expected quantity
+without counting duplicates. Fill read-back follows position and
+protective-order cleanup so missing proof does not delay those actions.

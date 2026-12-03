@@ -95,7 +95,7 @@ pub(crate) fn size_proof_entry(
         .context("No precision-valid entry fits the Testnet proof budget including estimated fees")
 }
 
-fn confirmed_close_quantity(
+fn confirmed_fill_quantity(
     fills: &[crate::ledger::ExchangeFill],
     intent: &OrderIntent,
     receipt: &crate::core::OrderResult,
@@ -104,12 +104,17 @@ fn confirmed_close_quantity(
         .venue_order_id
         .as_deref()
         .and_then(|id| id.parse::<u64>().ok());
+    let expected_side = if intent.side.is_buy() {
+        crate::ledger::FillSide::Buy
+    } else {
+        crate::ledger::FillSide::Sell
+    };
     let mut seen = BTreeSet::new();
     fills
         .iter()
         .filter(|fill| {
             fill.symbol.eq_ignore_ascii_case(&intent.symbol)
-                && fill.side == crate::ledger::FillSide::Sell
+                && fill.side == expected_side
                 && fill.timestamp_ms >= intent.created_at.timestamp_millis().saturating_sub(10_000)
                 && fill.quantity > Decimal::ZERO
                 && order_id.map_or_else(
@@ -124,7 +129,7 @@ fn confirmed_close_quantity(
 
 #[cfg(test)]
 #[test]
-fn close_evidence_ignores_duplicate_and_unrelated_fills() {
+fn proof_fill_evidence_matches_side_and_ignores_duplicate_or_unrelated_fills() {
     use crate::ledger::{ExchangeFill, FillSide, PnlConvention};
     let intent = OrderIntent {
         id: "proof-close".into(),
@@ -170,9 +175,18 @@ fn close_evidence_ignores_duplicate_and_unrelated_fills() {
     };
     let fills = [wrong_order, wrong_side, fill.clone(), fill.clone()];
     assert_eq!(
-        confirmed_close_quantity(&fills, &intent, &receipt),
+        confirmed_fill_quantity(&fills, &intent, &receipt),
         fill.quantity
     );
+    let buy = OrderIntent {
+        side: Side::Long,
+        ..intent
+    };
+    assert_eq!(
+        confirmed_fill_quantity(&fills, &buy, &receipt),
+        fill.quantity
+    );
+    assert_eq!(confirmed_fill_quantity(&[], &buy, &receipt), Decimal::ZERO);
 }
 
 pub async fn run_testnet_scenario(
@@ -287,32 +301,6 @@ pub async fn run_testnet_scenario(
             "Testnet IOC entry did not fill: {}",
             buy_res.message
         );
-        // Read-back fill evidence from exchange order status / user fills.
-        let now_ms = Utc::now().timestamp_millis();
-        let obs = venue.order_status_observation(&buy_intent).await?;
-        let fills = venue
-            .fetch_account_fills(started_ms.saturating_sub(10_000), now_ms + 10_000)
-            .await?;
-        let obs_filled = matches!(
-            &obs.outcome,
-            crate::order_status::Outcome::Order(ord)
-                if ord.status == "filled" && ord.remaining_size < ord.original_size
-        );
-        let fill_seen = obs_filled
-            || fills.iter().any(|f| {
-                f.symbol.eq_ignore_ascii_case(&params.symbol)
-                    && (f.client_order_id.as_deref() == Some(buy_intent.id.as_str())
-                        || buy_res
-                            .venue_order_id
-                            .as_deref()
-                            .and_then(|s| s.parse::<u64>().ok())
-                            == Some(f.order_id))
-            });
-        ensure!(
-            fill_seen,
-            "Testnet entry fill not confirmed in order status/fills read-back"
-        );
-        report.entry_fill_verified = true;
         portfolio.open_from_fill(&buy_intent, &buy_res, Some("testnet_qualify"), None)?;
         storage.finish_intent(&buy_intent.id, "applied", Some(&buy_res))?;
 
@@ -464,19 +452,20 @@ pub async fn run_testnet_scenario(
         report.zero_residual_exposure = true;
         // Check fill evidence after cleanup so a delayed fill read-back cannot
         // prevent the position and protective orders from being reconciled.
-        let close_started_ms = close_intent.created_at.timestamp_millis();
-        let close_fills = venue
+        let fills = venue
             .fetch_account_fills(
-                close_started_ms.saturating_sub(10_000),
+                started_ms.saturating_sub(10_000),
                 Utc::now().timestamp_millis().saturating_add(10_000),
             )
             .await?;
-        let confirmed = confirmed_close_quantity(&close_fills, &close_intent, &close_res);
+        let entry_qty = confirmed_fill_quantity(&fills, &buy_intent, &buy_res);
+        let close_qty = confirmed_fill_quantity(&fills, &close_intent, &close_res);
+        report.entry_fill_verified = entry_qty == filled_dec;
+        report.close_verified = close_qty == filled_dec;
         ensure!(
-            confirmed == filled_dec,
-            "Testnet close fill evidence covers {confirmed} of the {filled_dec} position quantity"
+            report.entry_fill_verified && report.close_verified,
+            "Testnet fills confirmed {entry_qty} entry and {close_qty} close against {filled_dec} expected"
         );
-        report.close_verified = true;
         Ok(())
     })
     .await;
