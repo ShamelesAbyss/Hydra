@@ -423,3 +423,10 @@ The supervised worker can retry a research cycle one minute after canceling
 it for a slow engine tick. The retry waits for capacity, for the previous
 job to exit, and for the same active grant and Watchdog supervision. A
 canceled or replaced grant still clears that schedule.
+
+### Cockpit engine status polling
+
+Periodic engine status checks leave the IPC descriptor lookup on the
+background IPC thread. The cockpit render thread queues the status query
+and consumes its response without querying filesystem metadata on each
+poll. Authenticated command handling remains in the same worker.

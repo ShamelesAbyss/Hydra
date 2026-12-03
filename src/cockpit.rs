@@ -2208,11 +2208,8 @@ impl Cockpit {
             return;
         }
         self.last_engine_ipc_poll = Some(now);
-        let desc = crate::engine_ipc::descriptor_path(&self.engine_ipc_root, &self.engine_ipc_id);
-        if !desc.is_file() {
-            self.engine_ipc_state = None;
-            return;
-        }
+        // The IPC worker already reads the descriptor before opening a
+        // connection. Avoid a synchronous filesystem probe on the paint path.
         self.engine_ipc_nonce = crate::engine_ipc::EngineIpcClient::next_nonce();
         let req = EngineIpcTaskReq {
             network_generation: self.engine_ipc_network_generation,
