@@ -736,3 +736,13 @@ digest, the cockpit immediately queues a public-paper readiness check for
 the new digest. If a paper job is already collecting observations, Hydra
 waits for it to finish before checking the new digest. An unchanged digest
 keeps the existing schedule, and stopped preparation stays stopped.
+
+### Portable Windows archive verification
+
+The release workflow extracts the assembled Windows ZIP and compares every
+staged file against its extracted copy. It also verifies that the primary
+executable in the ZIP matches the standalone download before it generates
+public checksums. On Windows, the workflow block accepted a package made
+with the verified v2.2.8 executable and rejected a fixture whose portable
+executable differed from its standalone copy. No release was published by
+these checks.

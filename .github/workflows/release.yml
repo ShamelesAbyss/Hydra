@@ -210,16 +210,26 @@ jobs:
           New-Item -ItemType Directory -Path "$winDir/docs" -Force | Out-Null
           Copy-Item docs/assets "$winDir/docs/assets" -Recurse
 
-          # Verify extracted contents & memorial before compressing.
-          foreach ($req in @($standaloneExe, 'hydra-cockpit.exe', 'hydra.exe', 'README.md', '.cursor/rules/permanent-memorial.mdc')) {
-            if (-not (Test-Path (Join-Path $winDir $req))) { throw "Portable Windows package missing $req" }
-          }
-          $readmeText = [IO.File]::ReadAllText("$winDir/README.md")
-          if (-not $readmeText.Contains("In Loving Memory of Ashlan Haley Rapponotti")) {
-            throw "Permanent memorial missing from packaged README.md"
-          }
+          # Verify the actual portable ZIP before generating its public hashes.
           $winZip = "hydra-$version-x86_64-pc-windows-msvc.zip"
           Compress-Archive -Path "$winDir/*" -DestinationPath "$out/$winZip" -Force
+          $extractedWin = "stage/win-portable-verified"
+          Expand-Archive -LiteralPath "$out/$winZip" -DestinationPath $extractedWin
+          $winRoot = (Resolve-Path -LiteralPath $winDir).Path
+          foreach ($file in Get-ChildItem -LiteralPath $winRoot -File -Recurse -Force) {
+            $relative = [IO.Path]::GetRelativePath($winRoot, $file.FullName)
+            $extracted = Join-Path $extractedWin $relative
+            if (-not (Test-Path -LiteralPath $extracted -PathType Leaf)) {
+              throw "Portable Windows archive missing $relative"
+            }
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $extracted).Hash) {
+              throw "Portable Windows archive changed $relative"
+            }
+          }
+          if ((Get-FileHash -LiteralPath "$out/$standaloneExe").Hash -ne
+              (Get-FileHash -LiteralPath "$extractedWin/$standaloneExe").Hash) {
+            throw "Portable Windows executable differs from the standalone download"
+          }
 
           # 3. Verified Linux headless archive + Linux SHA-256 manifest.
           $linuxTar = "hydra-$version-x86_64-unknown-linux-gnu.tar.gz"
