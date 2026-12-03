@@ -1545,7 +1545,6 @@ impl Cockpit {
         self.pilot_approved_scope = None;
         self.boundaries_proposed_for_wallet = None;
         self.last_research_outcome = None;
-        self.auto_testnet_proof_note = None;
         self.engine_ipc_notice = Some(format!(
             "Switched network to {} (isolated vault, endpoint, IPC root & database).",
             net.label()
@@ -1801,9 +1800,9 @@ impl Cockpit {
         );
         let cancel = handle.cancel_flag.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        self.auto_testnet_proof_rx = Some(rx);
         let ctx = ctx.clone();
-        std::thread::Builder::new()
+        let task_on_spawn_error = handle.clone();
+        if let Err(error) = std::thread::Builder::new()
             .name("hydra-auto-testnet-proof".into())
             .spawn(move || {
                 let res = (|| -> anyhow::Result<String> {
@@ -1834,7 +1833,14 @@ impl Cockpit {
                 let _ = tx.send(res);
                 ctx.request_repaint();
             })
-            .ok();
+        {
+            let message = format!("Could not start Testnet proof: {error}");
+            task_on_spawn_error.finish(false, message.clone());
+            self.auto_testnet_proof_note = Some(message);
+            return;
+        }
+        self.auto_testnet_proof_rx = Some(rx);
+        self.auto_testnet_proof_note = None;
     }
 
     fn send_activation_command(
@@ -1962,18 +1968,30 @@ impl Cockpit {
             }
         }
         if let Some(rx) = self.auto_testnet_proof_rx.as_ref() {
-            if let Ok(res) = rx.try_recv() {
-                self.auto_testnet_proof_rx = None;
-                match res {
-                    Ok(msg) => {
-                        self.auto_testnet_proof_note = Some(msg.clone());
-                        self.engine_ipc_notice = Some(msg);
-                    }
-                    Err(e) => {
-                        self.auto_testnet_proof_note = Some(format!("Testnet proof failed: {e}"));
-                        self.engine_ipc_notice = Some(format!("Testnet proof failed: {e}"));
-                    }
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let message = "The Testnet proof worker stopped before reporting a result. Check the Testnet wallet for open positions and protective orders before retrying.";
+                    self.task_registry.complete(
+                        "auto-testnet-proof",
+                        crate::autonomy::TaskStatus::Failed,
+                        message,
+                    );
+                    Some(Err(message.into()))
                 }
+            };
+            if let Some(result) = result {
+                self.auto_testnet_proof_rx = None;
+                self.treasury.invalidate_trusted_cache();
+                let message = match result {
+                    Ok(message) => message,
+                    Err(error) => format!("Testnet proof failed: {error}"),
+                };
+                if self.selected_network.is_testnet() {
+                    self.engine_ipc_notice = Some(message.clone());
+                }
+                self.auto_testnet_proof_note = Some(message);
             }
         }
         while let Ok(host_snap) = self.host_res_rx.try_recv() {
@@ -2904,8 +2922,10 @@ impl Cockpit {
                     .color(if res.qualified_for_mainnet { EMERALD } else { AMBER }),
                 );
             }
-            if let Some(ref tn_note) = self.auto_testnet_proof_note {
-                ui.label(RichText::new(tn_note).small().color(CYAN));
+            if self.selected_network.is_testnet() {
+                if let Some(ref tn_note) = self.auto_testnet_proof_note {
+                    ui.label(RichText::new(tn_note).small().color(CYAN));
+                }
             }
 
             if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {

@@ -386,3 +386,9 @@ fits quantity to the entered budget including estimated entry fees at the
 rounded venue price. If exchange minimums or lot size prevent a valid
 entry within that budget, the scenario returns before submitting an order.
 No live or Testnet exchange requests were used to verify this change.
+
+A Testnet proof whose worker cannot start or loses its result channel now
+clears the cockpit busy state and reports the failure. An interrupted proof
+prompts the owner to inspect Testnet positions and protective orders before
+retrying. Completion invalidates cached evidence so Treasury can recheck it,
+while Testnet-specific notices stay in the Testnet cockpit.
