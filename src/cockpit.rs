@@ -359,6 +359,12 @@ struct EngineIpcTaskResp {
     result: Result<crate::engine_ipc::EngineControlResponse, String>,
 }
 
+#[derive(Clone, Copy)]
+enum ResearchAfterDiscovery {
+    InitialPreparation,
+    RecurringPreparation,
+}
+
 struct ResearchJob {
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -561,7 +567,7 @@ pub struct Cockpit {
     stop_workers: Arc<AtomicBool>,
     auto_research_rx: Option<ResearchJob>,
     next_preparation_cycle: Option<Instant>,
-    research_waiting_for_discovery: bool,
+    research_waiting_for_discovery: Option<ResearchAfterDiscovery>,
     next_paper_preparation_cycle: Option<Instant>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
@@ -838,7 +844,7 @@ impl Cockpit {
             stop_workers,
             auto_research_rx: None,
             next_preparation_cycle: None,
-            research_waiting_for_discovery: false,
+            research_waiting_for_discovery: None,
             next_paper_preparation_cycle: None,
             last_research_outcome: None,
             auto_testnet_proof_rx: None,
@@ -1619,7 +1625,7 @@ impl Cockpit {
         self.engine_ipc_poll_in_flight = false;
         self.pending_auto_activate = None;
         self.next_preparation_cycle = None;
-        self.research_waiting_for_discovery = false;
+        self.research_waiting_for_discovery = None;
         self.next_paper_preparation_cycle = None;
         self.pilot_approved_scope = None;
         self.boundaries_proposed_for_wallet = None;
@@ -2187,7 +2193,7 @@ impl Cockpit {
     fn poll_preparation_schedule(&mut self, now: Instant, ctx: &egui::Context) {
         if self.treasury.is_suspended() {
             self.next_preparation_cycle = None;
-            self.research_waiting_for_discovery = false;
+            self.research_waiting_for_discovery = None;
             self.next_paper_preparation_cycle = None;
             return;
         }
@@ -2229,19 +2235,20 @@ impl Cockpit {
             return;
         }
         let scope_in_use = self.strategy_scope_in_use();
-        if !scope_in_use && self.treasury.is_wallet_configured() {
-            if !self.research_waiting_for_discovery {
-                self.research_waiting_for_discovery = true;
-                self.treasury.trigger_active_wallet_discovery(ctx);
-                return;
-            }
-            if self.treasury.verifying() {
-                return;
-            }
+        if self.research_waiting_for_discovery.is_none()
+            && !scope_in_use
+            && self.treasury.is_wallet_configured()
+        {
+            self.research_waiting_for_discovery =
+                Some(ResearchAfterDiscovery::RecurringPreparation);
+            self.treasury.trigger_active_wallet_discovery(ctx);
+            return;
         }
-        let discovery_failed =
-            self.research_waiting_for_discovery && self.treasury.verification_error().is_some();
-        self.research_waiting_for_discovery = false;
+        if self.research_waiting_for_discovery.is_some() && self.treasury.verifying() {
+            return;
+        }
+        let waiting = self.research_waiting_for_discovery.take();
+        let discovery_failed = waiting.is_some() && self.treasury.verification_error().is_some();
         self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
         if !discovery_failed
             && !self
@@ -2249,7 +2256,8 @@ impl Cockpit {
                 .as_ref()
                 .is_some_and(|state| state.pilot_active)
         {
-            self.start_autonomous_research(ctx, false, scope_in_use);
+            let reuse_saved = matches!(waiting, Some(ResearchAfterDiscovery::InitialPreparation));
+            self.start_autonomous_research(ctx, reuse_saved, scope_in_use);
         }
     }
 
@@ -2723,7 +2731,7 @@ impl Cockpit {
             section_title(ui, "PREPARE LEVIATHAN", CYAN);
             if self.auto_research_rx.is_some() {
                 ui.label("Hydra is checking strategies against historical market data.");
-            } else if self.research_waiting_for_discovery {
+            } else if self.research_waiting_for_discovery.is_some() {
                 ui.label("Hydra is refreshing wallet and market data before starting research.");
             } else if let Some(next_cycle) = self.next_preparation_cycle {
                 if self.last_resource_snap.as_ref().is_some_and(|snapshot| snapshot.throttle.pause_background_research) {
@@ -2971,7 +2979,13 @@ impl Cockpit {
                             self.treasury.trigger_active_wallet_discovery(ui.ctx());
                         }
                         if prepare_research {
-                            self.start_autonomous_research(ui.ctx(), true, self.strategy_scope_in_use());
+                            if self.treasury.verifying() {
+                                self.research_waiting_for_discovery =
+                                    Some(ResearchAfterDiscovery::InitialPreparation);
+                                self.next_preparation_cycle = Some(Instant::now());
+                            } else {
+                                self.start_autonomous_research(ui.ctx(), true, self.strategy_scope_in_use());
+                            }
                         }
                         if prepare_paper {
                             self.start_auto_public_paper(ui.ctx());
@@ -3042,7 +3056,7 @@ impl Cockpit {
                 {
                     let n = self.task_registry.stop_nonessential_tasks();
                     self.next_preparation_cycle = None;
-                    self.research_waiting_for_discovery = false;
+                    self.research_waiting_for_discovery = None;
                     self.next_paper_preparation_cycle = None;
                     self.engine_ipc_notice = Some(format!(
                         "Stopped {n} non-essential background task(s); essential engine & protective stops remain untouched."
@@ -3058,7 +3072,7 @@ impl Cockpit {
                 {
                     self.pending_auto_activate = None;
                     self.next_preparation_cycle = None;
-                    self.research_waiting_for_discovery = false;
+                    self.research_waiting_for_discovery = None;
                     self.next_paper_preparation_cycle = None;
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::GracefulShutdown,

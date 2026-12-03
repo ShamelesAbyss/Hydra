@@ -786,3 +786,10 @@ research check waits for the wallet and market refresh. The cockpit applies
 the new discovery result to the draft before research takes its market
 list. A failed discovery defers that research check to the next interval.
 Public-paper readiness keeps its independent schedule.
+
+### Initial preparation waits for market discovery
+
+If Awaken Leviathan starts wallet verification and research together, the
+first research job now waits for discovery to finish. It can still restore
+a saved qualified Mainnet strategy. The same wait applies to recurring
+research, and a failed wallet refresh defers the job to the next interval.
