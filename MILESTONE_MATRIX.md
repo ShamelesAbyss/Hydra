@@ -1,5 +1,19 @@
 # Project Leviathan milestone completion matrix
 
+## Current development on main
+
+All 597 Windows desktop all-targets tests passed on `7fa6a59` in a
+temporary profile. A separate native startup in that build reached a
+responsive WGPU cockpit window with spatial mode and reduced motion.
+
+| Acceptance requirement | Implemented and verified | Outstanding evidence |
+| --- | --- | --- |
+| HUNTER, ORACLE and GENESIS prepare automatically | Recurring discovery refreshes untouched drafts and hands the market list to research. Initial and recurring scheduling regressions cover wait, failure and saved-strategy recovery. A public historical run accepted a strategy digest in an isolated TrustStore. | Walk through the handoff in the Windows cockpit and observe multiple scheduled cycles with a supervised worker. |
+| FANG and AEGIS size orders within wallet and exchange limits | The $19.88 fixture checks lot rounding, fee-inclusive sizing, market eligibility and 1x leverage. Treasury displays the lowest observed estimated order cost when none fits. | Verify current exchange constraints during an authorized Testnet lifecycle. |
+| NEXUS and COGNITION activate, protect, settle and learn under supervision | Controlled integration suites exercise supervisory denials, recovery, Testnet admission and settlement-driven learning. Public-paper evidence requires distinct fresh observations. | Verify authenticated activation in the Windows GUI and execute the authorized Testnet lifecycle with exchange read-back. |
+| The cockpit explains decisions and renders smoothly | Current code explains entry holds beside activation. An optimized WGPU build reached responsive windows on four startup routes. Renderer tests cover background pacing and texture reuse across small layout changes. | Verify interactive controls and capture comparable foreground frame cadence under load. |
+| Portable Windows delivery and Evolution | The published v2.2.8 artifacts passed independent digest checks and isolated updater handoff and rollback. The next release workflow verifies each extracted portable file against staging and the portable executable against the standalone copy. | Run the full workflow for the next release candidate and verify downloaded artifacts for that tag. |
+
 After v2.2.8, the Windows integration suites passed ten controlled
 activation and lifecycle tests. A separate public-feed paper run committed
 11 cycles, and TrustStore accepted its three verified market-mark cycles.

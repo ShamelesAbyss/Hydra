@@ -798,3 +798,11 @@ The research handoff regression checks both initial and recurring
 preparation paths. It covers waiting for verification, deferring after
 failure, and retaining saved-strategy recovery for initial preparation.
 It exercises the scheduling decision without a live wallet.
+
+### Windows verification after preparation scheduling changes
+
+All 597 desktop all-targets tests passed on `7fa6a59` in an isolated
+Windows profile. A second isolated profile launched a responsive spatial
+WGPU cockpit with reduced motion. The launch check used the local debug
+build and requested a hidden window. It does not verify interactive
+controls, frame times, or a funded session.
