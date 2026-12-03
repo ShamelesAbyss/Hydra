@@ -2280,6 +2280,22 @@ impl Engine {
             .iter()
             .filter(|candidate| outside_grant(candidate))
             .count();
+        if let Some(grant) = active_grant
+            .as_ref()
+            .filter(|_| plan_out.report.selected.is_empty() && plan_out.report.rejected.is_empty())
+        {
+            self.control_authority.record_decision(crate::engine_ipc::DecisionExplanation {
+                timestamp_ms: now_ms,
+                symbol: String::new(),
+                strategy: grant.limits().qualified_strategy_id.clone(),
+                outcome: "Waiting for a setup".into(),
+                reason: if snapshots.is_empty() {
+                    "No market snapshots were available for strategy evaluation."
+                } else {
+                    "The approved strategy produced no entry candidates from the available market data."
+                }.into(),
+            });
+        }
         for rej in plan_out.report.rejected.iter().take(2) {
             let mut parts = rej.id.rsplitn(3, '-');
             let strat = parts.next().unwrap_or("fang").to_string();
@@ -2289,12 +2305,8 @@ impl Engine {
                     timestamp_ms: now_ms,
                     symbol: sym,
                     strategy: strat,
-                    outcome: "fang_rejected".into(),
-                    reason: if outside_grant(rej) {
-                        "This strategy or market is outside the approved session scope.".into()
-                    } else {
-                        format!("{:?}", rej.reason)
-                    },
+                    outcome: "Strategy candidate rejected".into(),
+                    reason: rej.reason.explanation().into(),
                 });
         }
         summary.planned_candidates = plan_out.report.selected.len();

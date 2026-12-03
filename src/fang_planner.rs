@@ -41,6 +41,33 @@ pub enum RejectionReason {
     SymbolBudgetExceeded,
     TotalBudgetExceeded,
 }
+impl RejectionReason {
+    pub(crate) fn explanation(&self) -> &'static str {
+        match self {
+            Self::InvalidSignal => "The signal did not have valid pricing, sizing or exit levels.",
+            Self::ExcludedSymbol => "This market is excluded by the strategy settings.",
+            Self::UnapprovedSymbol => "This market is missing from the approved instrument list.",
+            Self::OutsideGrantScope => {
+                "This strategy or market is outside the approved session scope."
+            }
+            Self::ConfidenceBelowFloor => {
+                "The signal did not meet the configured confidence threshold."
+            }
+            Self::ExistingOwner => "An existing position already uses this market.",
+            Self::SymbolAlreadySelected => {
+                "A higher-ranked signal already claimed this market for this cycle."
+            }
+            Self::MissingSymbolBudget => "No order budget is available for this market.",
+            Self::SymbolBudgetExceeded => {
+                "The proposed order exceeds the remaining budget for this market."
+            }
+            Self::TotalBudgetExceeded => {
+                "The proposed order exceeds the session's remaining planning budget."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct RejectedCandidate {
     pub id: String,

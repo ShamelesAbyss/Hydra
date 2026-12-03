@@ -408,3 +408,11 @@ Autonomous proof now checks marks and venue lot sizes on up to eight flat
 Testnet markets before selecting one. It skips markets whose order minimum
 already exceeds the budget. The actual proof sizes the order again at a new
 mark using the same fee-inclusive precision rules before submission.
+
+### Plain-language strategy decisions
+
+Active supervised sessions now explain when the approved strategy produces
+no entry candidate or when no market snapshot was available. FANG rejection
+messages describe the specific scope, signal or budget condition in the
+cockpit. The existing bounded decision feed suppresses identical consecutive
+messages.
