@@ -544,7 +544,8 @@ async fn setup_isolated_trust_and_treasury(
         )
         .unwrap();
     let mut pipe = pdb.load_pipeline(&sess.session_id).unwrap();
-    for _ in 0..3 {
+    let fixture_at = Utc::now().timestamp_millis() - 1000;
+    for fixture_cycle in 0..3 {
         let prev_ev = pipe.bus.total_published();
         let prev_closed = pipe.ledger.closed_trades.len();
         let sum = pipe.run_deterministic_demo_step().unwrap();
@@ -555,6 +556,10 @@ async fn setup_isolated_trust_and_treasury(
             .cloned()
             .collect();
         let marks = BTreeMap::from([("BTC".into(), Decimal::from(65_000u32))]);
+        let observations = serde_json::json!([{
+            "symbol": "BTC", "mark_px": 65000,
+            "freshness": { "mark": { "updated_at_ms": fixture_at + fixture_cycle, "is_stale": false } }
+        }]);
         pdb.commit_cycle(
             &sess.session_id,
             &pipe,
@@ -563,7 +568,7 @@ async fn setup_isolated_trust_and_treasury(
             &evs,
             &marks,
             DataProvenance::AuthoritativeExchange,
-            Some("{}"),
+            Some(&observations.to_string()),
         )
         .unwrap();
     }

@@ -20,7 +20,7 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -357,6 +357,58 @@ impl PaperStore {
     fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> R {
         let guard = self.inner.lock().expect("paper SQLite lock poisoned");
         f(&guard)
+    }
+
+    pub(crate) fn count_public_mark_cycles(&self, session_id: &str) -> Result<usize> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT cycle, observation_json, observed_at_ms FROM paper_observations
+                 WHERE session_id = ?1 AND provenance = 'authoritative_exchange'
+                 ORDER BY cycle DESC LIMIT 256",
+            )?;
+            let mut rows = statement.query([session_id])?;
+            let mut checked_cycles = BTreeSet::new();
+            let mut seen_marks = BTreeSet::new();
+            while let Some(row) = rows.next()? {
+                let cycle: i64 = row.get(0)?;
+                let observed_at: i64 = row.get(2)?;
+                let json = row.get_ref(1)?.as_str()?;
+                if json.len() > 8 * 1024 * 1024 || checked_cycles.contains(&cycle) {
+                    continue;
+                }
+                let Ok(marks) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
+                    continue;
+                };
+                let mut has_distinct_mark = false;
+                for mark in marks {
+                    let Some(symbol) = mark["symbol"].as_str().filter(|symbol| !symbol.is_empty())
+                    else {
+                        continue;
+                    };
+                    let freshness = &mark["freshness"]["mark"];
+                    let Some(updated_at) = freshness["updated_at_ms"].as_i64() else {
+                        continue;
+                    };
+                    if freshness["is_stale"].as_bool() == Some(false)
+                        && mark["mark_px"]
+                            .as_f64()
+                            .is_some_and(|price| price.is_finite() && price > 0.0)
+                        && updated_at > 0
+                        && (0..=300_000).contains(&observed_at.saturating_sub(updated_at))
+                    {
+                        has_distinct_mark |=
+                            seen_marks.insert((symbol.to_ascii_uppercase(), updated_at));
+                    }
+                }
+                if has_distinct_mark {
+                    checked_cycles.insert(cycle);
+                    if checked_cycles.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            Ok(checked_cycles.len())
+        })
     }
 
     pub fn create_session(
@@ -1081,6 +1133,45 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<PaperSessionSumma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paper_proof_counts_only_distinct_fresh_public_mark_cycles() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = PaperStore::open(temp.path().join("paper.db")).unwrap();
+        let session = store
+            .create_session(
+                PaperSessionKind::PublicPaper,
+                "Observed fixture",
+                SynapsePipelineConfig::default(),
+            )
+            .unwrap();
+        let insert = |cycle, updated_at, stale, provenance| {
+            let observation = serde_json::json!([{
+                "symbol": "BTC",
+                "mark_px": 65000,
+                "freshness": { "mark": { "updated_at_ms": updated_at, "is_stale": stale } }
+            }]);
+            store.with_conn(|connection| connection.execute(
+                "INSERT INTO paper_observations(session_id, cycle, provenance, observation_json, observed_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, 1000)",
+                params![session.session_id, cycle, provenance, observation.to_string()],
+            )).unwrap();
+        };
+        insert(1, 900, false, "authoritative_exchange");
+        insert(2, 900, false, "authoritative_exchange");
+        insert(3, 920, true, "authoritative_exchange");
+        insert(4, 940, false, "fixture");
+        assert_eq!(
+            store.count_public_mark_cycles(&session.session_id).unwrap(),
+            1
+        );
+        insert(5, 950, false, "authoritative_exchange");
+        insert(6, 980, false, "authoritative_exchange");
+        assert_eq!(
+            store.count_public_mark_cycles(&session.session_id).unwrap(),
+            3
+        );
+    }
 
     #[test]
     fn durable_paper_sessions_recover_across_restart_and_separate_session_kinds() {

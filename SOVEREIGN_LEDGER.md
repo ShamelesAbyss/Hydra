@@ -640,3 +640,11 @@ keeps active-session research relevant to the approved session.
 A shadow research result is only sent to the worker's decision feed while
 its original grant is active, Watchdog supervision is present, and the job
 has not been canceled. Failed thread starts are reported in that feed.
+
+### Public-paper evidence verifies fresh market marks
+
+A stopped public-paper service must have three committed observation cycles
+with distinct fresh exchange marks before it can attest lifecycle evidence.
+The check ignores repeated, stale and fixture-provenance rows and writes the
+verified cycle count into the resulting artifact. A service that merely
+increments its cycle counter cannot satisfy the TrustStore gate.

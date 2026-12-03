@@ -268,6 +268,11 @@ pub fn attest_stopped_public_paper_session(
         "paper session '{session_id}' has fewer than 3 committed cycles ({})",
         sess.cycle_count
     );
+    let observed_cycles = store.count_public_mark_cycles(session_id)?;
+    ensure!(
+        observed_cycles >= 3,
+        "Public paper evidence requires three committed cycles with distinct, fresh market marks"
+    );
     let db_check =
         crate::watchdog::WatchdogSupervisor::check_database_integrity(store.db_path(), u64::MAX);
     ensure!(
@@ -279,6 +284,7 @@ pub fn attest_stopped_public_paper_session(
         "provenance": "public_paper",
         "session_id": sess.session_id,
         "cycle_count": sess.cycle_count,
+        "verified_mark_cycles": observed_cycles,
         "status": "stopped",
         "fault_reason": serde_json::Value::Null,
         "quick_check": "ok",

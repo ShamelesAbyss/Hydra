@@ -472,6 +472,14 @@ impl TrustStore {
                     "paper artifact has fewer than 3 committed cycles"
                 );
                 ensure!(
+                    v.get("verified_mark_cycles")
+                        .and_then(|x| x.as_u64())
+                        .is_some_and(
+                            |count| count >= 3 && count <= v["cycle_count"].as_u64().unwrap_or(0)
+                        ),
+                    "paper artifact lacks three committed fresh market-mark cycles"
+                );
+                ensure!(
                     v.get("status").and_then(|x| x.as_str()) == Some("stopped")
                         && v.get("fault_reason").is_some_and(|x| x.is_null())
                         && v.get("quick_check").and_then(|x| x.as_str()) == Some("ok"),
