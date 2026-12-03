@@ -622,3 +622,10 @@ isolated profile. The run covers the current Testnet quantity and
 protective-order evidence gates, the wallet-refresh activation sequence,
 and the Evolution handoff state tests. It does not provide funded
 activation, exchange-backed Testnet execution or native frame pacing data.
+
+### Activation holds on the control panel
+
+Awaken Leviathan now shows its current activation blocker in the cockpit
+even when preparation is available. Worker recovery and configuration
+mismatch messages already have their own visible locations, so the panel
+does not repeat them.

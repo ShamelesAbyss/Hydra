@@ -2811,6 +2811,13 @@ impl Cockpit {
                     }
                     Err(e) => (false, format!("Invalid limits: {e}")),
                 };
+                if !can_start_click
+                    && !self.engine_ipc_state.as_ref().is_some_and(|state| state.pilot_active)
+                    && activation_hold.is_none()
+                    && worker_compatible
+                {
+                    ui.colored_label(AMBER, &start_block_hint);
+                }
                 if ui
                     .add_enabled(
                         can_start_click || can_prepare,
