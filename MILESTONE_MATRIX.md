@@ -1,5 +1,18 @@
 # Project Leviathan milestone completion matrix
 
+After v2.2.8, the Windows integration suites passed ten controlled
+activation and lifecycle tests. A separate public-feed paper run committed
+11 cycles, and TrustStore accepted its three verified market-mark cycles.
+An isolated BTC and ETH historical run qualified one candidate against
+721 aligned bars. Its digest matched the accepted historical evidence.
+The Windows, Linux, desktop and audit jobs passed for the public-paper
+verification commit.
+
+The remaining operational checks require a practical Windows cockpit
+walkthrough, authorized exchange-backed Testnet execution, and native
+frame pacing under load. The paper and historical evidence was verified
+in temporary profiles and does not authorize a funded session.
+
 The published v2.2.8 release advances cockpit responsiveness, update recovery,
 settlement-based COGNITION learning and wallet-exclusive Testnet proof.
 Funded activation, Testnet exchange evidence and native frame measurements
@@ -17,7 +30,7 @@ wallet-aware FANG arbitration and cockpit frame-time improvements. Full
 credentialed Windows activation, exchange-backed Testnet lifecycle evidence
 and comparative native render measurements remain open.
 
-The v2.2.5 candidate advances HUNTER market ranking, ORACLE and GENESIS
+The published v2.2.5 release advances HUNTER market ranking, ORACLE and GENESIS
 scheduled research, AEGIS sizing, and NEXUS startup recovery through the
 cockpit. FANG candidates remain subject to strategy evidence and approved
 limits. COGNITION continues to learn from verified settlement. Remaining work
