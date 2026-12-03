@@ -67,6 +67,7 @@ pub struct TreasuryWorkspace {
     status_message: Option<String>,
     error_message: Option<String>,
     verify_rx: Option<Receiver<Result<WalletDiscoverySnapshot, String>>>,
+    verification_error: Option<String>,
     verification: Option<HyperliquidVerification>,
     last_discovery: Option<WalletDiscoverySnapshot>,
     integrity_verified: bool,
@@ -149,6 +150,7 @@ impl Default for TreasuryWorkspace {
             status_message: None,
             error_message: init_err,
             verify_rx: None,
+            verification_error: None,
             verification: None,
             last_discovery: None,
             integrity_verified: false,
@@ -213,6 +215,7 @@ impl TreasuryWorkspace {
         self.replacing_credentials = false;
         self.confirm_removal = false;
         self.verify_rx = None;
+        self.verification_error = None;
         self.verification = None;
         self.last_discovery = None;
         self.integrity_verified = false;
@@ -307,6 +310,10 @@ impl TreasuryWorkspace {
                 })
             })
     }
+    pub fn verification_error(&self) -> Option<&str> {
+        self.verification_error.as_deref()
+    }
+
     pub fn verifying(&self) -> bool {
         self.verify_rx.is_some()
     }
@@ -531,6 +538,7 @@ impl TreasuryWorkspace {
                     self.verification = None;
                     self.last_discovery = None;
                     self.status_message = None;
+                    self.verification_error = Some(err.clone());
                     self.error_message = Some(err);
                 }
             }
@@ -1874,18 +1882,25 @@ impl TreasuryWorkspace {
         let signer = profile.derived_signer_address.clone();
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        self.verify_rx = Some(rx);
+        self.verification_error = None;
         self.error_message = None;
         self.status_message = None;
-        std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name("hydra-treasury-verify".into())
             .spawn(move || {
                 let res = treasury::verify_wallet_for_network(network, &wallet, Some(&signer))
                     .map_err(|e| telemetry::redact_diagnostic(&format!("{e:#}")));
                 let _ = tx.send(res);
                 ctx.request_repaint();
-            })
-            .ok();
+            }) {
+            Ok(_) => self.verify_rx = Some(rx),
+            Err(error) => {
+                let message = format!("Could not start wallet verification: {error}");
+                self.verify_rx = None;
+                self.verification_error = Some(message.clone());
+                self.error_message = Some(message);
+            }
+        }
     }
 }
 

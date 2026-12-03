@@ -550,3 +550,7 @@ The Prepare Leviathan panel shows when the wallet snapshot was verified.
 The same panel can refresh collateral and market data without navigating
 into Treasury. The refresh drives the existing boundary proposal logic and
 shows progress while the read-only discovery runs.
+
+Wallet discovery failures now stay visible in Prepare Leviathan, alongside
+the retry control. Network changes and a new verification attempt clear the
+previous error. A worker spawn failure is reported immediately.

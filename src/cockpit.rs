@@ -2570,6 +2570,10 @@ impl Cockpit {
                 });
             }
 
+            if let Some(error) = self.treasury.verification_error() {
+                ui.colored_label(AMBER, error);
+            }
+
             let cfg_sha = self.treasury.selected_strategy_config_sha3();
             let trusted = self.treasury.cached_trusted_readiness(ui.ctx());
             let reviewed_risk = self.engine_ipc_state.as_ref()
