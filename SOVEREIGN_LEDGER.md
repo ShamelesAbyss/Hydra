@@ -273,3 +273,9 @@ The scoped planning CI regression showed that excluding a market before
 ranking erased a rejection expected by the pilot lifecycle contract. FANG
 now retains the rejection for telemetry without ranking the candidate.
 Planning checks grant validity against the engine tick's decision time.
+
+The cockpit now reports the worker's activation hold before sending consent:
+missing supervision, suspension, an observation-only worker, incomplete
+recovery, unsettled intents or missing protective-stop verification. A pending
+startup also compares the current limits and strategy digest with the approved
+scope before dispatch. The worker remains authoritative for activation.

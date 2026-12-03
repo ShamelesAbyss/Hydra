@@ -372,6 +372,57 @@ enum ResearchJobResult {
 
 const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
+fn worker_activation_hold(
+    state: &crate::engine_ipc::EngineControlResponse,
+) -> Option<&'static str> {
+    if !state.ok || state.supervisor_pid.is_none() || !state.supervisor_alive {
+        Some("The worker is waiting for a healthy Watchdog connection.")
+    } else if state.emergency_suspended || state.breaker_latched {
+        Some("The worker has an emergency or risk hold.")
+    } else if state.account_masked.is_empty() {
+        Some("This is an observation-only worker. Shut it down before arming a session.")
+    } else if state.engine_ticks == 0 {
+        Some("Waiting for the worker's first recovery tick.")
+    } else if state.unresolved_intents != 0 || state.recovery_status != "clean" {
+        Some("The worker still has recovery or settlement work to resolve.")
+    } else if !state.protective_stops_verified {
+        Some("The worker has not verified protective stops.")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cockpit_waits_for_worker_recovery_and_protection() {
+    let mut state: crate::engine_ipc::EngineControlResponse =
+        serde_json::from_value(serde_json::json!({
+            "ok": true, "engine_id": "fixture", "pid": 1, "mode": "OBSERVATION",
+            "emergency_suspended": false, "breaker_latched": false, "open_positions": 0,
+            "unresolved_intents": 0, "protective_stops_verified": false,
+            "maintenance_ready": false, "message": "", "timestamp_ms": 0,
+            "supervisor_pid": 2, "supervisor_alive": true, "account_masked": "fixture",
+        }))
+        .unwrap();
+    assert_eq!(
+        worker_activation_hold(&state),
+        Some("Waiting for the worker's first recovery tick.")
+    );
+    state.engine_ticks = 1;
+    state.recovery_status = "clean".into();
+    assert_eq!(
+        worker_activation_hold(&state),
+        Some("The worker has not verified protective stops.")
+    );
+    state.protective_stops_verified = true;
+    assert_eq!(worker_activation_hold(&state), None);
+    state.unresolved_intents = 1;
+    assert!(worker_activation_hold(&state).is_some());
+    state.unresolved_intents = 0;
+    state.supervisor_alive = false;
+    assert!(worker_activation_hold(&state).is_some());
+}
+
 pub struct Cockpit {
     started: Instant,
     last_frame: Option<Instant>,
@@ -1985,11 +2036,7 @@ impl Cockpit {
                 match msg.result {
                     Ok(resp) => {
                         let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
-                        let ready_to_activate = sup_ready
-                            && resp.ok
-                            && !resp.emergency_suspended
-                            && !resp.account_masked.is_empty()
-                            && resp.recovery_status == "clean";
+                        let activation_hold = worker_activation_hold(&resp);
                         let first_tick_pending = resp.engine_ticks == 0
                             && resp.ok
                             && !resp.emergency_suspended
@@ -2007,9 +2054,14 @@ impl Cockpit {
                                 _,
                             )) = self.pending_auto_activate.take()
                             {
-                                if ready_to_activate
+                                if activation_hold.is_none()
                                     && net == self.selected_network
                                     && !self.treasury.is_suspended()
+                                    && self
+                                        .build_owner_pilot_limits()
+                                        .is_ok_and(|current| current == limits)
+                                    && self.treasury.selected_strategy_config_sha3()
+                                        == expected_strategy
                                     && deployed_strategy == expected_strategy
                                     && deployed_risk == expected_risk
                                 {
@@ -2021,9 +2073,9 @@ impl Cockpit {
                                         expected_risk,
                                     );
                                 } else {
-                                    self.engine_ipc_notice = Some(
-                                        "Activation canceled: supervised worker readiness or configuration differs from the reviewed request. Review and approve again.".into(),
-                                    );
+                                    self.engine_ipc_notice = Some(activation_hold.unwrap_or(
+                                        "The session scope changed during startup. Review and approve it again."
+                                    ).into());
                                 }
                             }
                         }
@@ -2570,18 +2622,14 @@ impl Cockpit {
                             && ((historical_missing && self.auto_research_rx.is_none())
                                 || (paper_missing && self.auto_public_paper_rx.is_none()))));
                 let worker_compatible = self.engine_ipc_state.as_ref().is_none_or(|state| {
-                    state.ok
-                        && !state.emergency_suspended
-                        && state.supervisor_pid.is_some()
-                        && state.supervisor_alive
-                        && !state.account_masked.is_empty()
-                        && state.deployed_strategy_config_sha3 == cfg_sha
+                    state.deployed_strategy_config_sha3 == cfg_sha
                 });
-                let worker_recovered = self.engine_ipc_state.as_ref().is_none_or(|state| {
-                    state.engine_ticks > 0 && state.recovery_status == "clean"
-                });
-                if !worker_compatible {
-                    ui.colored_label(AMBER, "The connected worker cannot activate this session. Review recovery status and use Graceful Shutdown before starting a new worker.");
+                let activation_hold = self.engine_ipc_state.as_ref().and_then(worker_activation_hold);
+                let worker_recovered = activation_hold.is_none();
+                if let Some(hold) = activation_hold {
+                    ui.colored_label(AMBER, hold);
+                } else if !worker_compatible {
+                    ui.colored_label(AMBER, "The worker loaded a different strategy. Use Graceful Shutdown before starting a replacement.");
                 }
                 let (can_start_click, start_block_hint) = match &built_limits {
                     Ok(lim) => {
@@ -2607,10 +2655,10 @@ impl Cockpit {
                             "A supervised session is active on this network.".into()
                         } else if self.pending_auto_activate.is_some() {
                             "Waiting for the supervised worker to connect.".into()
+                        } else if let Some(hold) = activation_hold {
+                            hold.into()
                         } else if !worker_compatible {
-                            "Review the connected worker's recovery state and request Graceful Shutdown before starting a replacement.".into()
-                        } else if !worker_recovered {
-                            "Wait for the worker to complete recovery and settlement checks. Review Entry gate if a hold remains.".into()
+                            "The worker loaded a different strategy. Use Graceful Shutdown before starting a replacement.".into()
                         } else if !consent_ok {
                             "Review and approve the current session boundaries below".into()
                         } else {
