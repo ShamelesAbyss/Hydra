@@ -313,3 +313,21 @@ every two seconds per session, and revokes the matching grant before entry
 planning when a record is revoked or that check fails. Revocation preserves
 protective position management. The offline worker test revokes a bound
 record while a protected fixture position is open.
+
+Autonomous research now picks one candidate using development data alone.
+GENESIS uses a split within development data, and candidate selection compares
+net return after modeled costs less maximum drawdown. The single frozen
+candidate then goes through the existing independent holdout acceptance gate.
+The regression changes only outer holdout bars and checks that the chosen
+configuration stays fixed and that the original run writes one evidence record.
+Development ranking and holdout validation use a single executable family
+per candidate, matching the scope that a supervised grant can authorize.
+
+### Cockpit frame pacing
+
+Adaptive scene detail now judges sustained delays and spikes against the active frame
+cap, including resource-throttled rates. Each detail change starts a fresh timing
+window. Reduced motion avoids automatic detail changes while the cockpit is idle.
+The resource governor uses UI-build p95 so intentional repaint intervals do not
+trigger research throttling. The frame-cadence regression covers caps from 15 to
+144 updates/s. Comparative native GPU and presentation timings remain open.

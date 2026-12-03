@@ -1935,7 +1935,7 @@ impl Cockpit {
         let ui_ms = self
             .displayed_frame_summary
             .as_ref()
-            .map_or(16.0, |s| s.cadence_p50_ms);
+            .map_or(16.0, |s| s.ui_build_p95_ms);
         let eng_tick_ms = self
             .engine_ipc_state
             .as_ref()
@@ -3003,7 +3003,7 @@ impl Cockpit {
                         };
                         ui.label(
                             RichText::new(format!(
-                                "Host: {} cores · RAM {} · Disk {} MB free · UI frame {:.1}ms · Engine tick {}ms · Throttle: {} ({})",
+                                "Host: {} cores · RAM {} · Disk {} MB free · Smoothed UI-build p95 {:.1}ms · Engine tick {}ms · Throttle: {} ({})",
                                 res.logical_cores,
                                 ram_str,
                                 res.available_disk_mb.unwrap_or(0),
@@ -4325,7 +4325,14 @@ impl Cockpit {
                 });
             ui.checkbox(&mut self.adaptive_lod, "Adaptive LOD");
             ui.checkbox(&mut self.camera_focus_enabled, "3D Camera Focus");
-            ui.checkbox(&mut self.reduced_motion, "Reduced motion");
+            if ui
+                .checkbox(&mut self.reduced_motion, "Reduced motion")
+                .changed()
+            {
+                self.frame_stats.clear();
+                self.displayed_frame_summary = None;
+                self.last_performance_sample = None;
+            }
             ui.checkbox(&mut self.animate_updates, "Event energy");
             egui::ComboBox::from_id_salt("frame-cadence")
                 .selected_text(format!("{} updates/s target", self.frame_limit))
@@ -5015,23 +5022,6 @@ impl eframe::App for Cockpit {
         let build = frame_start.elapsed();
         if let Some(cadence) = cadence {
             self.frame_stats.record(cadence, build);
-            // Adaptive LOD protects trading/research responsiveness on weaker GPUs
-            // while allowing high-end GPUs (RTX 4070+) to run smoothly at High/Ultra.
-            if self.adaptive_lod && frame_number.is_multiple_of(60) {
-                if let Some(ref s) = self.displayed_frame_summary {
-                    if s.samples >= 48 {
-                        if s.cadence_p50_ms > 24.0
-                            || (s.cadence_p95_ms > 24.0
-                                && s.cadence_p95_ms > s.cadence_p50_ms * 1.5)
-                        {
-                            self.effective_quality = self.effective_quality.step_down();
-                        } else if s.cadence_p50_ms < 14.0 && s.cadence_p95_ms < 18.0 {
-                            self.effective_quality =
-                                self.effective_quality.step_up_toward(self.quality);
-                        }
-                    }
-                }
-            }
         }
         let effective_fps = self
             .last_resource_snap
@@ -5041,6 +5031,21 @@ impl eframe::App for Cockpit {
                 self.frame_limit.min(s.throttle.recommended_frame_cap)
             })
             .clamp(15, 144);
+        if let Some(summary) = self.displayed_frame_summary.filter(|_| {
+            cadence.is_some()
+                && self.adaptive_lod
+                && !self.reduced_motion
+                && frame_number.is_multiple_of(60)
+        }) {
+            let quality =
+                summary.adapt_quality(effective_fps, self.effective_quality, self.quality);
+            if quality != self.effective_quality {
+                self.effective_quality = quality;
+                // Collect fresh timings at the new quality before making another decision.
+                self.frame_stats.clear();
+                self.displayed_frame_summary = None;
+            }
+        }
         let period = if self.reduced_motion {
             Duration::from_secs(1)
         } else {

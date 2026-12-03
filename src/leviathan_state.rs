@@ -146,6 +146,32 @@ pub struct FrameSummary {
     /// Median cadence converted to an observed UI update rate, not GPU timing.
     pub median_updates_per_second: f64,
 }
+impl FrameSummary {
+    pub(crate) fn adapt_quality(
+        self,
+        effective_fps: u32,
+        current: crate::leviathan_scene::SceneQuality,
+        requested: crate::leviathan_scene::SceneQuality,
+    ) -> crate::leviathan_scene::SceneQuality {
+        if self.samples < 48 {
+            return current;
+        }
+        let budget_ms = 1000.0 / f64::from(effective_fps.clamp(15, 144));
+        if self.cadence_p50_ms > budget_ms * 1.45
+            || (self.cadence_p95_ms > budget_ms * 1.45
+                && self.cadence_p95_ms > self.cadence_p50_ms * 1.5)
+            || self.ui_build_p95_ms > budget_ms * 0.9
+        {
+            current.step_down()
+        } else if self.cadence_p95_ms <= budget_ms * 1.15 && self.ui_build_p95_ms < budget_ms * 0.45
+        {
+            current.step_up_toward(requested)
+        } else {
+            current
+        }
+    }
+}
+
 /// Bounded actual measurements. Cadence includes scheduling/presentation effects;
 /// UI build duration excludes GPU execution and may exclude tessellation.
 #[derive(Clone, Debug, Default)]
@@ -210,6 +236,31 @@ impl FrameStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adaptive_quality_distinguishes_intentional_caps_from_missed_frames() {
+        use crate::leviathan_scene::SceneQuality;
+        for fps in [15, 24, 30, 60, 120, 144] {
+            let mut stats = FrameStats::default();
+            let period = 1.0 / f64::from(fps);
+            for _ in 0..60 {
+                stats.record_seconds(period, period * 0.25);
+            }
+            let nominal = stats.summary().unwrap();
+            assert_eq!(
+                nominal.adapt_quality(fps, SceneQuality::Medium, SceneQuality::High),
+                SceneQuality::High
+            );
+            let stuttering = FrameSummary {
+                cadence_p95_ms: period * 2000.0,
+                ..nominal
+            };
+            assert_eq!(
+                stuttering.adapt_quality(fps, SceneQuality::High, SceneQuality::High),
+                SceneQuality::Medium
+            );
+        }
+    }
+
     #[test]
     fn alerts_cannot_be_hidden_by_research_or_simulation() {
         let mut i = HeadInputs {

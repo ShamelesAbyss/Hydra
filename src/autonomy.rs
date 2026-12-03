@@ -709,9 +709,12 @@ pub fn evaluate_dataset_autonomously(
         max_drawdown_cap_pct: 25.0,
         ..Default::default()
     };
+    let development = ds.slice_range(0, train_bars)?;
+    // GENESIS has its own train/validation split inside the development data.
+    // The outer holdout is untouched until one configuration has been picked.
     let nsga = run_nsga2_campaign_with_cancel(
-        ds,
-        train_bars,
+        &development,
+        train_bars * 3 / 5,
         embargo_bars,
         &nsga_opts,
         None,
@@ -763,54 +766,42 @@ pub fn evaluate_dataset_autonomously(
         candidates.push((best_front.id.clone(), cfg));
     }
 
-    if let Some(t) = task {
-        t.update(65, "Evaluating holdout & purged walk-forward validation");
-    }
-
-    let holdout_ds = ds.slice_range(train_bars + embargo_bars, ts.len())?;
-    let mut best_eval: Option<(
-        String,
-        UnifiedStrategyConfig,
-        StrategyAcceptanceVerdict,
-        serde_json::Value,
-    )> = None;
-
-    for (cid, ccfg) in candidates {
-        ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
-        let (verdict, report_json) = evaluate_and_record_historical_oos(
-            &holdout_ds,
-            &ccfg,
-            3,
-            embargo_bars.min(8),
-            trust_store,
-        )?;
-        let eligible = matches!(
-            verdict,
-            StrategyAcceptanceVerdict::EligibleForMonitoredPilot { .. }
-        );
-        let cur_wf = report_json["walk_forward"]["mean_oos_return_pct"]
-            .as_f64()
-            .unwrap_or(-999.0);
-        let replace = match &best_eval {
-            None => true,
-            Some((_, _, prev_v, prev_j)) => {
-                let prev_elig = matches!(
-                    prev_v,
-                    StrategyAcceptanceVerdict::EligibleForMonitoredPilot { .. }
-                );
-                let prev_wf = prev_j["walk_forward"]["mean_oos_return_pct"]
-                    .as_f64()
-                    .unwrap_or(-999.0);
-                (eligible && !prev_elig) || (eligible == prev_elig && cur_wf > prev_wf)
+    let mut selected: Option<(String, UnifiedStrategyConfig, f64)> = None;
+    // A supervised grant permits one executable family. Score that exact
+    // deployment shape rather than qualifying a blend the worker cannot run.
+    for (cid, template) in candidates {
+        let families = template.enabled_families.clone();
+        for family in families {
+            ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
+            let mut ccfg = template.clone();
+            ccfg.enabled_families = vec![family];
+            let Some(strategy_id) = ccfg.pilot_strategy_ids().next() else {
+                continue;
+            };
+            let development_report =
+                crate::oracle_research::simulate_portfolio(&development, &ccfg, &nsga_opts.exec)?;
+            let score = development_report.metrics.net_return_pct
+                - development_report.metrics.max_drawdown_pct;
+            if score.is_finite() && selected.as_ref().is_none_or(|(_, _, best)| score > *best) {
+                selected = Some((format!("{cid}/{strategy_id}"), ccfg, score));
             }
-        };
-        if replace {
-            best_eval = Some((cid, ccfg, verdict, report_json));
         }
     }
 
-    let (best_id, best_cfg, verdict, report_json) =
-        best_eval.ok_or_else(|| anyhow!("no research candidates evaluated"))?;
+    let (best_id, best_cfg, _) =
+        selected.ok_or_else(|| anyhow!("no research candidates had a finite development score"))?;
+    if let Some(t) = task {
+        t.update(65, "Testing one frozen candidate on untouched holdout data");
+    }
+    ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
+    let holdout_ds = ds.slice_range(train_bars + embargo_bars, ts.len())?;
+    let (verdict, report_json) = evaluate_and_record_historical_oos(
+        &holdout_ds,
+        &best_cfg,
+        3,
+        embargo_bars.min(8),
+        trust_store,
+    )?;
     let config_sha3 = best_cfg.config_sha3()?;
     let artifact_path = output_dir.join(format!(
         "autonomous_strategy_{}_{config_sha3}.json",
@@ -1118,7 +1109,36 @@ mod tests {
         )
         .unwrap();
         assert!(out.strategy_artifact_path.is_file());
+        let config = UnifiedStrategyConfig::load_artifact(&out.strategy_artifact_path).unwrap();
+        assert_eq!(config.pilot_strategy_ids().count(), 1);
         assert!(!out.qualified_for_mainnet);
         assert_eq!(out.verdict_label, "NO_QUALIFIED_STRATEGY");
+        let record_count = std::fs::read_dir(trust.root().join("historical_oos"))
+            .unwrap()
+            .count();
+        assert_eq!(
+            record_count, 1,
+            "one frozen candidate may consume the outer holdout"
+        );
+
+        let mut changed_holdout = ds.clone();
+        for bars in changed_holdout.bars_by_symbol.values_mut() {
+            for bar in bars.iter_mut().skip(110) {
+                bar.open *= 1.25;
+                bar.high *= 1.25;
+                bar.low *= 1.25;
+                bar.close *= 1.25;
+            }
+        }
+        let rerun = evaluate_dataset_autonomously(
+            &changed_holdout,
+            TradingNetwork::Mainnet,
+            tmp.path(),
+            None,
+            &cancel,
+            None,
+        )
+        .unwrap();
+        assert_eq!(out.recommended_config_sha3, rerun.recommended_config_sha3);
     }
 }
