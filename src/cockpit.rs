@@ -359,6 +359,12 @@ struct EngineIpcTaskResp {
     result: Result<crate::engine_ipc::EngineControlResponse, String>,
 }
 
+struct ResearchJob {
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<Result<ResearchJobResult, String>>,
+}
+
 enum ResearchJobResult {
     Evaluated {
         outcome: Box<crate::autonomy::AutonomousResearchOutcome>,
@@ -483,7 +489,7 @@ pub struct Cockpit {
     cached_host_resources: Option<crate::watchdog::HostResourceSnapshot>,
     host_targets: Arc<Mutex<(PathBuf, PathBuf)>>,
     stop_workers: Arc<AtomicBool>,
-    auto_research_rx: Option<Receiver<Result<ResearchJobResult, String>>>,
+    auto_research_rx: Option<ResearchJob>,
     next_preparation_cycle: Option<Instant>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
@@ -1510,6 +1516,9 @@ impl Cockpit {
             return;
         }
         self.engine_ipc_network_generation = self.engine_ipc_network_generation.wrapping_add(1);
+        if let Some(research) = &self.auto_research_rx {
+            research.cancel.store(true, Ordering::SeqCst);
+        }
         self.selected_network = net;
         self.treasury.set_network(net);
         self.engine_ipc_root = self.base_data_dir.join(net.slug()).join("engine");
@@ -1617,9 +1626,14 @@ impl Cockpit {
         );
         let cancel = handle.cancel_flag.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        self.auto_research_rx = Some(rx);
+        self.auto_research_rx = Some(ResearchJob {
+            generation: self.engine_ipc_network_generation,
+            cancel: cancel.clone(),
+            receiver: rx,
+        });
         let ctx = ctx.clone();
-        std::thread::Builder::new()
+        let task_on_spawn_error = handle.clone();
+        if let Err(error) = std::thread::Builder::new()
             .name("hydra-auto-research".into())
             .spawn(move || {
                 let trust = crate::trusted_evidence::TrustStore::open_default().ok();
@@ -1657,7 +1671,12 @@ impl Cockpit {
                 let _ = tx.send(out);
                 ctx.request_repaint();
             })
-            .ok();
+        {
+            self.auto_research_rx = None;
+            let message = format!("Could not start autonomous research: {error}");
+            task_on_spawn_error.finish(false, message.clone());
+            self.engine_ipc_notice = Some(message);
+        }
     }
 
     fn start_auto_public_paper(&mut self, ctx: &egui::Context) {
@@ -1824,8 +1843,10 @@ impl Cockpit {
         if self.selected_network != self.treasury.active_network() {
             self.switch_network(self.treasury.active_network());
         }
-        if let Some(rx) = self.auto_research_rx.as_ref() {
-            let res = match rx.try_recv() {
+        if let Some(job) = self.auto_research_rx.as_ref() {
+            let current_scope = job.generation == self.engine_ipc_network_generation
+                && !job.cancel.load(Ordering::SeqCst);
+            let res = match job.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => Some(Err(
@@ -1835,6 +1856,7 @@ impl Cockpit {
             if let Some(res) = res {
                 self.auto_research_rx = None;
                 match res {
+                    _ if !current_scope => {}
                     Ok(ResearchJobResult::Evaluated {
                         outcome: out,
                         shadow,
@@ -1843,20 +1865,29 @@ impl Cockpit {
                             && !self.strategy_scope_in_use()
                             && (self.selected_network.is_testnet() || out.qualified_for_mainnet)
                         {
-                            if let Ok(cfg) =
-                                crate::fang_engine::UnifiedStrategyConfig::load_artifact(
-                                    &out.strategy_artifact_path,
-                                )
+                            use crate::fang_engine::UnifiedStrategyConfig;
+                            match UnifiedStrategyConfig::load_artifact(&out.strategy_artifact_path)
                             {
-                                self.treasury.set_selected_strategy_artifact(
-                                    &out.strategy_artifact_path,
-                                    cfg,
-                                    out.recommended_config_sha3.clone(),
-                                );
-                                self.pilot_approved_scope = None;
+                                Ok(config)
+                                    if config.config_sha3().is_ok_and(|value| {
+                                        value == out.recommended_config_sha3
+                                    }) =>
+                                {
+                                    self.treasury.set_selected_strategy_artifact(
+                                        &out.strategy_artifact_path,
+                                        config,
+                                        out.recommended_config_sha3.clone(),
+                                    );
+                                    self.pilot_approved_scope = None;
+                                    self.engine_ipc_notice = Some(out.explanation.clone());
+                                }
+                                _ => {
+                                    self.engine_ipc_notice = Some("The researched strategy changed or could not be read. Run preparation again.".into());
+                                }
                             }
+                        } else {
+                            self.engine_ipc_notice = Some(out.explanation.clone());
                         }
-                        self.engine_ipc_notice = Some(out.explanation.clone());
                         self.last_research_outcome = Some(*out);
                     }
                     Ok(ResearchJobResult::Evaluated { outcome: out, .. }) => {

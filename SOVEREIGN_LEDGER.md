@@ -349,3 +349,12 @@ runs report historical results without claiming trading authorization. Missing
 required report metrics now surface as errors, and undefined profit factor is
 shown as unavailable. The research result no longer makes claims about the
 current state of an unrelated supervised session.
+
+### Research result scope
+
+Changing networks cancels outstanding cockpit strategy research. The UI
+discards results from the previous network selection, including a switch
+away and back to the same network. Before applying a newly researched
+strategy, the cockpit recomputes the artifact digest and compares it with
+the evaluated configuration. A changed or unreadable artifact leaves the
+current strategy selection in place and asks the owner to rerun preparation.
