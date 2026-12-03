@@ -852,3 +852,19 @@ and 17.79 ms maximum UI update gaps. Median UI build time was 0.41 ms.
 Elapsed sample throughput was 68.52 updates per second, including short
 wakes. This is a short native cockpit measurement, not displayed-frame
 timing or a capture-under-load benchmark.
+
+### Windows comparison across cockpit frame targets
+
+The same native WGPU Vulkan debug build on the RTX 4070 Laptop GPU
+recorded three independent 120-update samples in temporary profiles.
+The windows used classic mode with animation enabled.
+
+| Target | Median gap | p95 gap | p99 gap | Maximum gap |
+| --- | ---: | ---: | ---: | ---: |
+| 30 Hz | 33.80 ms | 34.13 ms | 34.38 ms | 34.46 ms |
+| 60 Hz | 17.04 ms | 17.43 ms | 17.59 ms | 17.62 ms |
+| 120 Hz | 8.74 ms | 9.11 ms | 9.16 ms | 9.33 ms |
+
+These samples measure UI build cadence under short, idle conditions.
+They leave compositor presentation, sustained capture, and loaded scene
+measurements open.
