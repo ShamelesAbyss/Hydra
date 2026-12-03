@@ -437,3 +437,10 @@ The Treasury cache now discards an in-flight lookup when an evidence refresh
 invalidates it. An expired cached record stops showing as verified at its
 deadline, even before the background lookup completes. Mainnet preparation
 also distinguishes waiting for evidence from an active public-paper run.
+
+### Testnet proof has exclusive wallet ownership
+
+The automated proof job acquires the supervised worker's Treasury-scoped
+account lock before connecting and holds it through the residual exposure
+check. The cockpit explains when a supervised worker must finish and shut
+down before proof can use the same wallet.

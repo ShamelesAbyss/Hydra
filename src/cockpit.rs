@@ -2878,12 +2878,20 @@ impl Cockpit {
                 }
                 if self.selected_network.is_testnet() {
                     let tn_busy = self.auto_testnet_proof_rx.is_some();
+                    let engine_owns_wallet = self.pending_auto_activate.is_some()
+                        || self.engine_ipc_state.as_ref().is_some_and(|state| {
+                            state.pilot_active || !state.account_masked.is_empty()
+                        });
                     if ui
                         .add_enabled(
-                            !tn_busy && treasury_ok,
+                            !tn_busy && treasury_ok && !engine_owns_wallet,
                             egui::Button::new("Run Automated Testnet Proof"),
                         )
-                        .on_disabled_hover_text("Verify and authorize the dedicated Testnet wallet first. Check Active Tasks if a proof is running.")
+                        .on_disabled_hover_text(if engine_owns_wallet {
+                            "Finish the supervised Testnet session and shut down its worker before running proof on this wallet."
+                        } else {
+                            "Verify and authorize the dedicated Testnet wallet first. Check Active Tasks if a proof is running."
+                        })
                 .clicked()
                     {
                         self.start_auto_testnet_proof(ui.ctx());

@@ -930,6 +930,14 @@ pub fn run_auto_testnet_qualification(
         "Testnet Treasury emergency suspension active"
     );
 
+    // Use the same Treasury-scoped ownership lock as the supervised worker.
+    // Keep it across discovery, entry, recovery and the final residual check.
+    let _ownership = crate::ownership::AccountOwnership::acquire(
+        &testnet_store.root().join("ownership"),
+        &profile.dedicated_wallet_address,
+    )
+    .context("Cannot run Testnet proof while another Hydra controller owns this wallet")?;
+
     let mut app_cfg = AppConfig::from_embedded_defaults(work_root)?;
     app_cfg.live_trading = true;
     app_cfg.hl_account_address = Some(profile.dedicated_wallet_address.clone());
