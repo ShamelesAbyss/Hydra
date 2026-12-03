@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, RichText, Stroke, Vec2};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const SURFACE: Color32 = Color32::from_rgb(14, 17, 30);
 const PANEL: Color32 = Color32::from_rgb(9, 11, 21);
@@ -43,6 +44,7 @@ pub struct EvolutionWorkspace {
     downloading: bool,
     preparing_install: Option<bool>,
     prepared_handoff: Option<PathBuf>,
+    last_engine_probe: Option<(Instant, bool)>,
     progress: Arc<DownloadProgress>,
     rx: Option<Receiver<WorkerReply>>,
     report: Option<UpdateCheckReport>,
@@ -71,6 +73,7 @@ impl EvolutionWorkspace {
             downloading: false,
             preparing_install: None,
             prepared_handoff: None,
+            last_engine_probe: None,
             progress: Arc::new(DownloadProgress::default()),
             rx: None,
             report: None,
@@ -291,16 +294,36 @@ impl EvolutionWorkspace {
         events
     }
 
+    fn engine_endpoint_present(
+        &mut self,
+        now: Instant,
+        force: bool,
+        check: impl FnOnce() -> bool,
+    ) -> bool {
+        if let Some((checked_at, present)) = self.last_engine_probe {
+            if !force && now.saturating_duration_since(checked_at) < Duration::from_secs(2) {
+                return present;
+            }
+        }
+        let present = check();
+        self.last_engine_probe = Some((now, present));
+        present
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         mode: OperationalMode,
         snapshot: Option<&TelemetrySnapshot>,
-        engine_descriptor_present: bool,
+        engine_start_pending: bool,
+        check_engine_endpoint: impl FnOnce() -> bool,
     ) -> EvolutionEvents {
         let mut events = EvolutionEvents::default();
         let mut gate = MaintenanceGate::evaluate(mode, snapshot);
-        if engine_descriptor_present {
+        let starting_handoff = self.prepared_handoff.is_some();
+        if engine_start_pending
+            || self.engine_endpoint_present(Instant::now(), starting_handoff, check_engine_endpoint)
+        {
             gate.safe_to_install = false;
             gate.blockers.push("An engine endpoint is still registered. Stop the supervised engine and resolve outstanding execution before updating.".into());
         }
@@ -804,6 +827,17 @@ impl EvolutionWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_endpoint_probe_is_throttled_but_handoff_forces_a_fresh_result() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = EvolutionWorkspace::with_updates_root(root.path().into());
+        let now = Instant::now();
+        assert!(!workspace.engine_endpoint_present(now, false, || false));
+        assert!(!workspace.engine_endpoint_present(now, false, || panic!("cached result expected")));
+        assert!(workspace.engine_endpoint_present(now, true, || true));
+        assert!(!workspace.engine_endpoint_present(now + Duration::from_secs(2), false, || false));
+    }
 
     #[test]
     fn leaving_evolution_invalidates_pending_install_even_after_returning() {

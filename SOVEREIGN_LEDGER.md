@@ -559,3 +559,9 @@ Activation now waits for wallet discovery in progress. When discovery
 finishes, updated collateral feeds the boundary proposal before the cockpit
 checks queued activation. Failed discovery leaves activation blocked and
 points back to the existing retry control.
+
+Evolution now samples its cross-network engine descriptor status at most
+once every two seconds while open. It forces a fresh check before handing
+off an update and blocks the handoff if an engine descriptor is present or
+its state cannot be read. The regression verifies both the cached and
+forced probe paths.
