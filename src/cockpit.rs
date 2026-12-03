@@ -478,6 +478,30 @@ fn cockpit_repaint_budget_keeps_background_work_off_the_foreground_cadence() {
     );
 }
 
+fn entry_hold_explanation(reason: &str) -> &str {
+    match reason {
+        "emergency_suspended" => "Emergency suspension is active. Hydra is holding new orders.",
+        "unresolved_recovery_or_settlement_hold" => {
+            "Hydra is reconciling unresolved orders or settlement before it can open new positions."
+        }
+        "unprotected_position_hold" => {
+            "Hydra must verify protection for its open positions before it can open new ones."
+        }
+        "aegis_breaker_latched" => "AEGIS has paused new entries through its risk breaker.",
+        "entries_paused_by_owner" => "The owner paused new entries.",
+        "pilot_lease_or_session_expired" => "The approved session or supervision lease expired.",
+        "pilot_daily_loss_limit" => "The approved daily loss limit has been reached.",
+        "pilot_session_loss_limit" => "The approved session loss limit has been reached.",
+        "no_active_restricted_pilot_grant" | "no_active_autonomous_session_grant" => {
+            "Hydra is waiting for an approved trading session before opening positions."
+        }
+        _ if reason.starts_with("mode_") && reason.ends_with("_entries_disabled") => {
+            "The current operating mode does not allow exchange entries."
+        }
+        _ => reason,
+    }
+}
+
 pub struct Cockpit {
     started: Instant,
     foreground: bool,
@@ -2565,9 +2589,19 @@ impl Cockpit {
                 }
                 if !st.entry_block_reason.is_empty() {
                     ui.label(
-                        RichText::new(format!("Entry gate: {}", st.entry_block_reason))
+                        RichText::new(entry_hold_explanation(&st.entry_block_reason))
                             .small()
                             .color(AMBER),
+                    )
+                    .on_hover_text(&st.entry_block_reason);
+                } else if let Some(decision) = st.recent_decisions.last() {
+                    ui.label(
+                        RichText::new(format!(
+                            "Latest engine decision · {} — {}",
+                            decision.outcome, decision.reason
+                        ))
+                        .small()
+                        .color(MUTED),
                     );
                 }
             }

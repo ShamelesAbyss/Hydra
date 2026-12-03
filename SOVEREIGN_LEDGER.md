@@ -708,3 +708,13 @@ with reduced motion. Each process was started with a hidden-window request
 and cleaned up after startup. This verifies the launcher accepts the routes
 and reaches a responsive window. Interactive navigation, rendered content
 and comparative frame times during capture remain open.
+
+### Engine decision visibility and idle planning cost
+
+The control center explains common entry holds in plain English and keeps
+the original reason in a tooltip. When the entry gate reports no hold, the
+panel shows the latest engine decision already available over authenticated
+IPC. Cross-market correlation work now runs only when an entry candidate
+reaches risk evaluation with another symbol in the portfolio. The result
+is shared across candidates in the same tick, and missing correlations
+retain their conservative fallback.

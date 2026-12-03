@@ -2310,12 +2310,8 @@ impl Engine {
                 });
         }
         summary.planned_candidates = plan_out.report.selected.len();
-        let candles_by_sym: BTreeMap<String, Vec<crate::core::Candle>> = snapshots
-            .iter()
-            .filter(|s| !s.candles.is_empty())
-            .map(|s| (s.symbol.to_ascii_uppercase(), s.candles.clone()))
-            .collect();
-        let corr_matrix = compute_correlation_matrix(&candles_by_sym, 24).ok();
+        // Build at most once, and only if a candidate reaches cross-market risk evaluation.
+        let correlations = std::cell::OnceCell::new();
 
         for cand in plan_out.report.selected {
             // Revalidate suspension, halts, watchdog liveness, and monitored pilot state immediately before every candidate!
@@ -2524,7 +2520,23 @@ impl Engine {
 
             let mut pairwise_correlations = BTreeMap::new();
             let cand_upper = sig.symbol.trim().to_ascii_uppercase();
-            if let Some(ref cm) = corr_matrix {
+            let corr_matrix = sov_positions
+                .iter()
+                .any(|position| !position.symbol.trim().eq_ignore_ascii_case(&cand_upper))
+                .then(|| {
+                    correlations
+                        .get_or_init(|| {
+                            let candles_by_sym = snapshots
+                                .iter()
+                                .filter(|s| !s.candles.is_empty())
+                                .map(|s| (s.symbol.to_ascii_uppercase(), s.candles.clone()))
+                                .collect();
+                            compute_correlation_matrix(&candles_by_sym, 24).ok()
+                        })
+                        .as_ref()
+                })
+                .flatten();
+            if let Some(cm) = corr_matrix {
                 for pos in &sov_positions {
                     let ps = pos.symbol.trim().to_ascii_uppercase();
                     if ps == cand_upper {
