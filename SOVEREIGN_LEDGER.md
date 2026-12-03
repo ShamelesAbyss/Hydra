@@ -648,3 +648,9 @@ with distinct fresh exchange marks before it can attest lifecycle evidence.
 The check ignores repeated, stale and fixture-provenance rows and writes the
 verified cycle count into the resulting artifact. A service that merely
 increments its cycle counter cannot satisfy the TrustStore gate.
+
+A bounded run of the public-paper producer on `20a8edd` used Hyperliquid's
+public feed from a temporary profile. It stopped cleanly after 11 committed
+cycles with zero reconnects. The artifact recorded three verified mark
+cycles, passed the database integrity check and was accepted by the
+isolated TrustStore. No credentials or exchange orders were used.
