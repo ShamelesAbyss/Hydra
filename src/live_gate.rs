@@ -826,6 +826,10 @@ impl MonitoredPilotGrant {
             !self.session_expired(now_ms),
             "pilot session duration expired; full re-authorization required"
         );
+        ensure!(
+            !self.supervision_expired(now_ms),
+            "pilot supervision lease expired; full re-authorization required"
+        );
         let lease_ms = (self.limits.operator_supervision_lease_secs as i64).saturating_mul(1_000);
         self.last_renewed_at_ms = now_ms;
         self.supervision_expires_at_ms = now_ms
@@ -1258,8 +1262,19 @@ pub fn authorize_restricted_mainnet_pilot(
     for st in &readiness.statuses {
         hasher.update(st.record_id.as_deref().unwrap_or("").as_bytes());
     }
+    let evidence_expiry = readiness
+        .statuses
+        .iter()
+        .try_fold(i64::MAX, |earliest, status| {
+            status.expires_at_ms.map(|expiry| earliest.min(expiry))
+        })
+        .filter(|expiry| *expiry > req.now_ms)
+        .ok_or_else(|| {
+            anyhow::anyhow!("restricted mainnet pilot refused: evidence expiration is unavailable")
+        })?;
     let session_ms = (req.limits.pilot_session_duration_secs as i64).saturating_mul(1_000);
     let lease_ms = (req.limits.operator_supervision_lease_secs as i64).saturating_mul(1_000);
+    let session_expires_at_ms = req.now_ms.saturating_add(session_ms).min(evidence_expiry);
     Ok(MonitoredPilotGrant {
         session_id: uuid::Uuid::new_v4().to_string(),
         scope: PilotGrantScope::ProductionMainnet,
@@ -1271,8 +1286,11 @@ pub fn authorize_restricted_mainnet_pilot(
         owner_consent_statement: req.owner_consent_statement.trim().to_string(),
         limits: req.limits,
         granted_at_ms: req.now_ms,
-        session_expires_at_ms: req.now_ms.saturating_add(session_ms),
-        supervision_expires_at_ms: req.now_ms.saturating_add(lease_ms.min(session_ms)),
+        session_expires_at_ms,
+        supervision_expires_at_ms: req
+            .now_ms
+            .saturating_add(lease_ms)
+            .min(session_expires_at_ms),
         last_renewed_at_ms: req.now_ms,
         evidence_digest: hex::encode(hasher.finalize()),
     })

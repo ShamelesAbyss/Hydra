@@ -574,24 +574,45 @@ async fn controlled_transport_pilot_full_assembly_settlement_learning_recovery_a
 
     let now_ms = Utc::now().timestamp_millis();
     // Mint real ProductionMainnet grant through the ONLY constructor.
-    let grant = authorize_restricted_mainnet_pilot(MainnetPilotRequest {
-        trust_store: &trust,
-        strategy_config_sha3: &cfg_sha,
-        risk_policy_sha3: &policy_sha,
-        limits: limits.clone(),
-        owner_consent_statement: &consent,
-        adapter_account: TEST_ACCOUNT,
-        engine_signer: TEST_SIGNER,
-        treasury_profile: Some(&profile),
-        treasury_key_present: true,
-        emergency_suspended: false,
-        now_ms,
-    })
-    .unwrap();
+    let mint_grant = |now_ms| {
+        authorize_restricted_mainnet_pilot(MainnetPilotRequest {
+            trust_store: &trust,
+            strategy_config_sha3: &cfg_sha,
+            risk_policy_sha3: &policy_sha,
+            limits: limits.clone(),
+            owner_consent_statement: &consent,
+            adapter_account: TEST_ACCOUNT,
+            engine_signer: TEST_SIGNER,
+            treasury_profile: Some(&profile),
+            treasury_key_present: true,
+            emergency_suspended: false,
+            now_ms,
+        })
+    };
+    let grant = mint_grant(now_ms).unwrap();
     assert_eq!(
         grant.scope(),
         hydra::live_gate::PilotGrantScope::ProductionMainnet
     );
+    let binding = hydra::trusted_evidence::DeploymentBinding::current(&cfg_sha);
+    let earliest_expiry = trust
+        .readiness(&binding, now_ms)
+        .statuses
+        .iter()
+        .map(|status| status.expires_at_ms.unwrap())
+        .min()
+        .unwrap();
+    let mut near_expiry = mint_grant(earliest_expiry - 500).unwrap();
+    near_expiry.renew_supervision(earliest_expiry - 1).unwrap();
+    assert_eq!(near_expiry.session_expires_at_ms(), earliest_expiry);
+    assert_eq!(near_expiry.supervision_expires_at_ms(), earliest_expiry);
+    assert!(!near_expiry.is_active_at(earliest_expiry));
+    assert!(near_expiry.renew_supervision(earliest_expiry).is_err());
+    assert!(mint_grant(earliest_expiry).is_err());
+    let mut expired_lease = grant.clone();
+    let lease_deadline = expired_lease.supervision_expires_at_ms();
+    assert!(lease_deadline < expired_lease.session_expires_at_ms());
+    assert!(expired_lease.renew_supervision(lease_deadline).is_err());
 
     // Prepare controlled-transport Engine with Storage + SettlementStore + IPC.
     let mut cfg = AppConfig::from_embedded_defaults(tmp.path()).unwrap();

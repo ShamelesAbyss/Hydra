@@ -160,6 +160,8 @@ pub struct EvidenceKindStatus {
     pub kind: TrustedEvidenceKind,
     pub satisfied: bool,
     pub record_id: Option<String>,
+    #[serde(default)]
+    pub expires_at_ms: Option<i64>,
     pub reason: String,
 }
 
@@ -492,7 +494,7 @@ impl TrustStore {
         now_ms: i64,
     ) -> EvidenceKindStatus {
         let dir = self.root.join(kind.dir_name());
-        let mut best: Option<(i64, String)> = None;
+        let mut best: Option<(i64, String, i64)> = None;
         let mut last_reason = format!("no {} evidence recorded", kind.dir_name());
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
@@ -503,8 +505,15 @@ impl TrustStore {
                 match Self::load_bundle(&p) {
                     Ok((rec, art)) => match self.verify_bundle(&rec, &art, binding, now_ms) {
                         Ok(()) => {
-                            if best.as_ref().is_none_or(|(ts, _)| rec.produced_at_ms > *ts) {
-                                best = Some((rec.produced_at_ms, rec.record_id.clone()));
+                            if best
+                                .as_ref()
+                                .is_none_or(|(ts, _, _)| rec.produced_at_ms > *ts)
+                            {
+                                best = Some((
+                                    rec.produced_at_ms,
+                                    rec.record_id.clone(),
+                                    rec.expires_at_ms,
+                                ));
                             }
                         }
                         Err(err) => last_reason = format!("{}: {err}", rec.record_id),
@@ -514,16 +523,18 @@ impl TrustStore {
             }
         }
         match best {
-            Some((_, id)) => EvidenceKindStatus {
+            Some((_, id, expires_at_ms)) => EvidenceKindStatus {
                 kind,
                 satisfied: true,
                 record_id: Some(id),
+                expires_at_ms: Some(expires_at_ms),
                 reason: "verified".into(),
             },
             None => EvidenceKindStatus {
                 kind,
                 satisfied: false,
                 record_id: None,
+                expires_at_ms: None,
                 reason: last_reason,
             },
         }

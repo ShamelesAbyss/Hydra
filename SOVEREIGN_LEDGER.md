@@ -297,3 +297,12 @@ After the v2.2.6 tag, supervision renewal was reduced to one authenticated
 mutation for the requested grant. The engine no longer replays a renewal
 timestamp on its next tick, where it could extend a later session. The
 controlled-transport fixture also checks refusal of an unrelated session ID.
+
+Mainnet grant issuance now caps the session and supervision deadline at
+the earliest expiry of its verified historical, paper and Testnet evidence.
+Supervision renewal remains bounded by the session expiration. The
+controlled-transport regression mints a grant near evidence expiry and
+checks both deadlines and the refusal at expiry.
+An expired supervision lease now requires fresh authorization even when the
+session duration has time left. A renewal cannot race the next worker tick
+to revive an expired grant.
