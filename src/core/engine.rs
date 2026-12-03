@@ -1602,6 +1602,15 @@ impl Engine {
         tick: u64,
         snapshots: &[MarketSnapshot],
     ) -> Result<crate::fang_engine::UnifiedPlanOutput> {
+        self.unified_planning_step_at(tick, snapshots, Utc::now().timestamp_millis())
+    }
+
+    fn unified_planning_step_at(
+        &mut self,
+        tick: u64,
+        snapshots: &[MarketSnapshot],
+        now_ms: i64,
+    ) -> Result<crate::fang_engine::UnifiedPlanOutput> {
         let eq_dec =
             Decimal::try_from(self.portfolio.last_known_equity().max(0.0)).unwrap_or(Decimal::ZERO);
         let max_tot = eq_dec
@@ -1781,7 +1790,7 @@ impl Engine {
             .control_authority
             .pilot
             .snapshot()
-            .filter(|grant| grant.is_active_at(Utc::now().timestamp_millis()));
+            .filter(|grant| grant.is_active_at(now_ms));
         let mut plan_out = FangUnifiedPlanner::evaluate_and_plan_scoped(
             &input,
             &budget,
@@ -2274,7 +2283,16 @@ impl Engine {
         }
 
         // === 5. Shared FANG unified plan + AEGIS sovereign risk + precision rounding -> durable execution ===
-        let plan_out = self.unified_planning_step(tick, &snapshots)?;
+        let plan_out = self.unified_planning_step_at(tick, &snapshots, now_ms)?;
+        let outside_grant = |candidate: &crate::fang_planner::RejectedCandidate| {
+            candidate.reason == crate::fang_planner::RejectionReason::OutsideGrantScope
+        };
+        summary.risk_rejected += plan_out
+            .report
+            .rejected
+            .iter()
+            .filter(|candidate| outside_grant(candidate))
+            .count();
         for rej in plan_out.report.rejected.iter().take(2) {
             let mut parts = rej.id.rsplitn(3, '-');
             let strat = parts.next().unwrap_or("fang").to_string();
@@ -2285,7 +2303,11 @@ impl Engine {
                     symbol: sym,
                     strategy: strat,
                     outcome: "fang_rejected".into(),
-                    reason: format!("{:?}", rej.reason),
+                    reason: if outside_grant(rej) {
+                        "This strategy or market is outside the approved session scope.".into()
+                    } else {
+                        format!("{:?}", rej.reason)
+                    },
                 });
         }
         summary.planned_candidates = plan_out.report.selected.len();

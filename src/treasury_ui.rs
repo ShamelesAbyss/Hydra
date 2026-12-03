@@ -339,14 +339,17 @@ impl TreasuryWorkspace {
         self.loaded_strategy_cfg.is_none()
     }
 
-    pub(crate) fn preferred_pilot_strategy(&self, preferred: &str) -> Option<&'static str> {
+    pub(crate) fn selected_strategy_config(&self) -> &crate::fang_engine::UnifiedStrategyConfig {
         use crate::fang_engine::UnifiedStrategyConfig;
         static DEFAULT: std::sync::OnceLock<UnifiedStrategyConfig> = std::sync::OnceLock::new();
-        let config = match self.loaded_strategy_cfg.as_ref() {
+        match self.loaded_strategy_cfg.as_ref() {
             Some((config, _)) => config,
             None => DEFAULT.get_or_init(UnifiedStrategyConfig::default),
-        };
-        let mut ids = config.pilot_strategy_ids();
+        }
+    }
+
+    pub(crate) fn preferred_pilot_strategy(&self, preferred: &str) -> Option<&'static str> {
+        let mut ids = self.selected_strategy_config().pilot_strategy_ids();
         let first = ids.next()?;
         if first == preferred {
             return Some(first);

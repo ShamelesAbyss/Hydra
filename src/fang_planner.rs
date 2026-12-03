@@ -33,6 +33,7 @@ pub enum RejectionReason {
     InvalidSignal,
     ExcludedSymbol,
     UnapprovedSymbol,
+    OutsideGrantScope,
     ConfidenceBelowFloor,
     ExistingOwner,
     SymbolAlreadySelected,

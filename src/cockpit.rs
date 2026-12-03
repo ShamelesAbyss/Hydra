@@ -2465,6 +2465,15 @@ impl Cockpit {
                 if self.pilot_symbols_csv.trim().is_empty() {
                     ui.colored_label(AMBER, "Hydra found no market that fits the suggested order limit and its market-quality checks.");
                 }
+                if let Some(strategy_size) = self.treasury.selected_strategy_config()
+                    .entry_notional_for_equity(wallet.account_equity_usd)
+                    .ok()
+                    .filter(|size| *size < rust_decimal::Decimal::TEN)
+                {
+                    ui.colored_label(AMBER, format!(
+                        "At the verified equity, this strategy would size an entry at ${strategy_size:.2}. The venue minimum is $10 before fees. Hydra skips entries below that minimum."
+                    ));
+                }
             }
             ui.label(if treasury_ok {
                 "Treasury verified and authorized for the selected network."

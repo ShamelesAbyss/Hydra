@@ -370,6 +370,13 @@ impl Default for UnifiedStrategyConfig {
 }
 
 impl UnifiedStrategyConfig {
+    pub(crate) fn entry_notional_for_equity(&self, equity: Decimal) -> Result<Decimal> {
+        let allocation = equity
+            .checked_mul(self.target_equity_fraction)
+            .ok_or_else(|| anyhow::anyhow!("Strategy allocation exceeds decimal range"))?;
+        Ok(self.max_market_notional.min(allocation.round_dp(2)))
+    }
+
     pub(crate) fn pilot_strategy_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.enabled_families.iter().filter_map(|family| {
             Some(match family {
@@ -499,8 +506,7 @@ impl FangUnifiedPlanner {
         };
         let sl_pct = cfg.base_stop_loss_pct.to_f64().unwrap_or(0.02);
         let tp_pct = cfg.base_take_profit_pct.to_f64().unwrap_or(0.04);
-        let eq_alloc = (input.portfolio_equity_usd * cfg.target_equity_fraction).round_dp(2);
-        let base_notional = cfg.max_market_notional.min(eq_alloc);
+        let base_notional = cfg.entry_notional_for_equity(input.portfolio_equity_usd)?;
 
         let mut candidates = Vec::new();
         let mut bounded_grids = Vec::new();
@@ -916,20 +922,30 @@ impl FangUnifiedPlanner {
             }
         }
 
+        let generated_candidates = candidates.len();
+        let mut scope_rejections = Vec::new();
         if let Some(scope) = scope {
             candidates.retain(|candidate| {
-                candidate.signal.strategy == scope.qualified_strategy_id
+                let authorized = candidate.signal.strategy == scope.qualified_strategy_id
                     && scope
                         .allowed_instruments
-                        .contains(&candidate.signal.symbol.to_ascii_uppercase())
+                        .contains(&candidate.signal.symbol.to_ascii_uppercase());
+                if !authorized {
+                    scope_rejections.push(crate::fang_planner::RejectedCandidate {
+                        id: candidate.id.clone(),
+                        reason: crate::fang_planner::RejectionReason::OutsideGrantScope,
+                    });
+                }
+                authorized
             });
         }
-        let generated_candidates = candidates.len();
-        let report = if scope.is_some() {
+        let mut report = if scope.is_some() {
             crate::fang_planner::plan_sized_entries(&candidates, budget)?
         } else {
             plan(&candidates, budget)?
         };
+        scope_rejections.append(&mut report.rejected);
+        report.rejected = scope_rejections;
         Ok(UnifiedPlanOutput {
             registry_version: REGISTRY_VERSION.into(),
             report,
@@ -952,6 +968,17 @@ impl FangUnifiedPlanner {
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
+
+    #[test]
+    fn default_strategy_allocation_reports_small_wallet_without_rounding_up() {
+        let config = UnifiedStrategyConfig::default();
+        assert_eq!(
+            config
+                .entry_notional_for_equity(Decimal::new(1988, 2))
+                .unwrap(),
+            Decimal::new(298, 2)
+        );
+    }
 
     #[test]
     fn strategy_registry_and_trailing_state_machines_are_deterministic() {

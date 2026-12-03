@@ -263,3 +263,13 @@ symbol and portfolio budgets instead of discarding it before the engine
 can apply lot rounding and fee-aware sizing. Offline and research callers
 retain strict rejection of oversized inputs. A plan remains advisory and
 entry prices, minimum notional and protections are checked at execution.
+
+The cockpit explains when the current strategy's sizing formula is below
+the venue minimum at verified equity. It uses the same calculation as FANG.
+The default configuration yields $2.98 on the offline $19.88 fixture, so
+an affordable market in Treasury does not by itself imply an admissible order.
+
+The scoped planning CI regression showed that excluding a market before
+ranking erased a rejection expected by the pilot lifecycle contract. FANG
+now retains the rejection for telemetry without ranking the candidate.
+Planning checks grant validity against the engine tick's decision time.
