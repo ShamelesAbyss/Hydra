@@ -509,6 +509,27 @@ fn cockpit_repaint_period(reduced_motion: bool, foreground: bool, target_fps: u3
     Duration::from_secs_f64(1.0 / f64::from(target_fps))
 }
 
+fn cockpit_repaint_delay(period: Duration, elapsed: Duration, predicted_dt: f32) -> Duration {
+    // egui subtracts predicted_dt from the requested delay. At the default
+    // 60 Hz this can erase the whole delay and run at the monitor refresh rate.
+    let prediction = Duration::try_from_secs_f32(predicted_dt).unwrap_or_default();
+    period.saturating_sub(elapsed).saturating_add(prediction)
+}
+
+#[test]
+fn cockpit_repaint_delay_preserves_remaining_budget_after_egui_prediction() {
+    let period = cockpit_repaint_period(false, true, 60);
+    let elapsed = Duration::from_millis(3);
+    let predicted_dt = 1.0 / 60.0;
+    let prediction = Duration::from_secs_f32(predicted_dt);
+    let requested = cockpit_repaint_delay(period, elapsed, predicted_dt);
+    assert_eq!(requested - prediction, period - elapsed);
+    assert_eq!(
+        cockpit_repaint_delay(period, period * 2, predicted_dt),
+        prediction
+    );
+}
+
 #[test]
 fn cockpit_repaint_budget_keeps_background_work_off_the_foreground_cadence() {
     assert_eq!(
@@ -4136,13 +4157,13 @@ impl Cockpit {
                 ui.label(
                     RichText::new(format!(
                         "UI {:.1}/s  •  cpu {:.2} ms{}",
-                        frame.median_updates_per_second, frame.ui_build_p50_ms, gpu_suffix
+                        frame.observed_updates_per_second, frame.ui_build_p50_ms, gpu_suffix
                     ))
                     .monospace()
                     .small()
                     .color(MUTED),
                 )
-                .on_hover_text("Observed UI cadence, UI-build CPU duration, and measured 3D WGPU render pass duration (when hardware timestamp queries are available).");
+                .on_hover_text("UI updates per elapsed second, median UI-build CPU duration, and measured 3D WGPU render pass duration (when hardware timestamp queries are available).");
             }
         });
         if ui.available_width() < 1480.0 {
@@ -5421,12 +5442,10 @@ impl eframe::App for Cockpit {
             }
         }
         let period = cockpit_repaint_period(self.reduced_motion, foreground, effective_fps);
-        let mut delay = period.saturating_sub(frame_start.elapsed());
-        if !foreground && !self.reduced_motion {
-            // egui's prediction can pull a background repaint forward by one frame.
-            delay += ui.input(|input| Duration::from_secs_f32(input.predicted_dt));
-        }
-        ui.ctx().request_repaint_after(delay);
+        let elapsed = frame_start.elapsed();
+        let predicted = ui.input(|input| input.predicted_dt);
+        ui.ctx()
+            .request_repaint_after(cockpit_repaint_delay(period, elapsed, predicted));
     }
 }
 pub fn run(path: PathBuf) -> eframe::Result {

@@ -147,6 +147,8 @@ pub struct FrameSummary {
     pub ui_build_p95_ms: f64,
     /// Median cadence converted to an observed UI update rate, not GPU timing.
     pub median_updates_per_second: f64,
+    /// Count across elapsed sample time, so short bursts do not hide idle gaps.
+    pub observed_updates_per_second: f64,
 }
 impl FrameSummary {
     pub(crate) fn adapt_quality(
@@ -233,6 +235,8 @@ impl FrameStats {
             ui_build_p50_ms: percentile(&build, 50),
             ui_build_p95_ms: percentile(&build, 95),
             median_updates_per_second: 1000.0 / median,
+            observed_updates_per_second: 1000.0 * self.samples.len() as f64
+                / cadence.iter().sum::<f64>(),
         })
     }
 }
@@ -399,6 +403,19 @@ mod tests {
         s.clear();
         assert!(s.is_empty());
     }
+    #[test]
+    fn observed_ui_update_rate_includes_idle_time_between_bursts() {
+        let mut stats = FrameStats::default();
+        for _ in 0..4 {
+            stats.record(Duration::from_millis(2), Duration::from_millis(1));
+        }
+        stats.record(Duration::from_millis(992), Duration::from_millis(1));
+        let summary = stats.summary().unwrap();
+        assert_eq!(summary.median_updates_per_second, 500.0);
+        assert_eq!(summary.observed_updates_per_second, 5.0);
+        assert_eq!(summary.cadence_max_ms, 992.0);
+    }
+
     #[test]
     fn percentile_tail_does_not_disappear_into_average() {
         let mut s = FrameStats::default();

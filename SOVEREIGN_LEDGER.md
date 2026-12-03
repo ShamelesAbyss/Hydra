@@ -820,3 +820,16 @@ The built-in UI diagnostics showed estimates above 400 UI updates per
 second in reduced-motion Overview and Treasury. This is a UI cadence
 observation, not a GPU presentation measurement. The unusually frequent
 repaints remain open for investigation.
+
+### Cockpit repaint timer and cadence reporting
+
+A temporary Windows trace showed the animated cockpit building about
+144 UI frames per second with a 60 Hz target. Egui was subtracting its
+predicted frame interval from Hydra's repaint delay. Hydra now includes
+the prediction in its timer request so egui leaves the intended delay.
+Immediate requests from user input and completed workers still work.
+
+The UI rate now counts updates across elapsed sample time. A regression
+covers short redraw bursts separated by an idle gap, which previously
+could display a misleading rate above 400 updates per second. Frame-gap
+percentiles and GPU pass timings remain available separately.
