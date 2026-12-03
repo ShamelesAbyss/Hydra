@@ -629,3 +629,10 @@ Awaken Leviathan now shows its current activation blocker in the cockpit
 even when preparation is available. Worker recovery and configuration
 mismatch messages already have their own visible locations, so the panel
 does not repeat them.
+
+### Supervised research market scope
+
+The worker now runs shadow research only on configured markets that match
+the active grant. If no configured market matches, it reports that reason
+instead of invoking the research service's default market list. This
+keeps active-session research relevant to the approved session.

@@ -90,6 +90,30 @@ impl ShadowResearchSchedule {
     }
 }
 
+fn approved_shadow_markets(
+    configured: &[String],
+    approved: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    configured
+        .iter()
+        .filter(|symbol| {
+            approved
+                .iter()
+                .any(|market| market.eq_ignore_ascii_case(symbol))
+        })
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn shadow_markets_cannot_fall_back_outside_the_grant() {
+    let configured = ["BTC".into(), "ETH".into()];
+    let approved = std::collections::BTreeSet::from(["eth".into(), "SOL".into()]);
+    assert_eq!(approved_shadow_markets(&configured, &approved), ["ETH"]);
+    assert!(approved_shadow_markets(&["BTC".into()], &approved).is_empty());
+}
+
 #[cfg(test)]
 #[test]
 fn shadow_research_waits_for_scope_and_engine_capacity() {
@@ -643,15 +667,23 @@ pub async fn run_headless_engine_worker_with_venues(
                 research_cancel.store(false, Ordering::Relaxed);
                 let cancel = research_cancel.clone();
                 let network = worker_cfg.network;
-                let symbols = research_symbols.clone();
+                let symbols = active_grant.as_ref().map_or_else(Vec::new, |grant| {
+                    approved_shadow_markets(&research_symbols, &grant.limits().allowed_instruments)
+                });
                 let path = worker_cfg.root.join("shadow-research");
                 let research_authority = authority.clone();
                 research_job = std::thread::Builder::new()
                     .name("hydra-worker-shadow-research".into())
                     .spawn(move || {
-                        let result = crate::autonomy::run_autonomous_research_cycle(
-                            network, &symbols, &path, None, &cancel, None,
-                        );
+                        let result = if symbols.is_empty() {
+                            Err(anyhow::anyhow!(
+                                "No configured research market matches the active grant."
+                            ))
+                        } else {
+                            crate::autonomy::run_autonomous_research_cycle(
+                                network, &symbols, &path, None, &cancel, None,
+                            )
+                        };
                         let reason = match result {
                             Ok(outcome) => {
                                 format!("Candidate evaluated in shadow. {}", outcome.explanation)
