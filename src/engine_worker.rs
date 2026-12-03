@@ -663,16 +663,16 @@ pub async fn run_headless_engine_worker_with_venues(
             if action == ShadowResearchAction::Cancel {
                 research_cancel.store(true, Ordering::Relaxed);
             }
-            if action == ShadowResearchAction::Start {
+            if let Some(grant) = active_grant.filter(|_| action == ShadowResearchAction::Start) {
+                let session = grant.session_id().to_owned();
                 research_cancel.store(false, Ordering::Relaxed);
                 let cancel = research_cancel.clone();
                 let network = worker_cfg.network;
-                let symbols = active_grant.as_ref().map_or_else(Vec::new, |grant| {
-                    approved_shadow_markets(&research_symbols, &grant.limits().allowed_instruments)
-                });
+                let symbols =
+                    approved_shadow_markets(&research_symbols, &grant.limits().allowed_instruments);
                 let path = worker_cfg.root.join("shadow-research");
                 let research_authority = authority.clone();
-                research_job = std::thread::Builder::new()
+                match std::thread::Builder::new()
                     .name("hydra-worker-shadow-research".into())
                     .spawn(move || {
                         let result = if symbols.is_empty() {
@@ -684,6 +684,18 @@ pub async fn run_headless_engine_worker_with_venues(
                                 network, &symbols, &path, None, &cancel, None,
                             )
                         };
+                        let completed_at = Utc::now().timestamp_millis();
+                        let worker_state = research_authority.snapshot();
+                        if cancel.load(Ordering::Relaxed)
+                            || !worker_state.supervisor_alive
+                            || worker_state.emergency_suspended
+                            || !research_authority.pilot.snapshot().is_some_and(|current| {
+                                current.session_id() == session
+                                    && current.is_active_at(completed_at)
+                            })
+                        {
+                            return;
+                        }
                         let reason = match result {
                             Ok(outcome) => {
                                 format!("Candidate evaluated in shadow. {}", outcome.explanation)
@@ -694,15 +706,25 @@ pub async fn run_headless_engine_worker_with_venues(
                         };
                         research_authority.record_decision(
                             crate::engine_ipc::DecisionExplanation {
-                                timestamp_ms: Utc::now().timestamp_millis(),
+                                timestamp_ms: completed_at,
                                 symbol: String::new(),
                                 strategy: "Shadow research".into(),
                                 outcome: "Research cycle ended".into(),
                                 reason,
                             },
                         );
-                    })
-                    .ok();
+                    }) {
+                    Ok(job) => research_job = Some(job),
+                    Err(error) => {
+                        authority.record_decision(crate::engine_ipc::DecisionExplanation {
+                            timestamp_ms: Utc::now().timestamp_millis(),
+                            symbol: String::new(),
+                            strategy: "Shadow research".into(),
+                            outcome: "Research could not start".into(),
+                            reason: crate::telemetry::redact_diagnostic(&error.to_string()),
+                        })
+                    }
+                }
             }
         }
         let waited_step = Duration::from_millis(50);

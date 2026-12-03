@@ -636,3 +636,7 @@ The worker now runs shadow research only on configured markets that match
 the active grant. If no configured market matches, it reports that reason
 instead of invoking the research service's default market list. This
 keeps active-session research relevant to the approved session.
+
+A shadow research result is only sent to the worker's decision feed while
+its original grant is active, Watchdog supervision is present, and the job
+has not been canceled. Failed thread starts are reported in that feed.
