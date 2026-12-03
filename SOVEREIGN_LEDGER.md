@@ -492,3 +492,12 @@ The Graphics panel now displays p99 and maximum UI update intervals from the
 same bounded measurement window as p50 and p95. This exposes brief stalls
 that p95 alone can miss. The regression injects three long updates among 100
 samples and verifies that the measured tail and maximum remain visible.
+
+### Settlement-specific learning risk
+
+COGNITION uses risk attached to a particular settled round trip or its
+verified entry order. A mutable symbol-level risk value cannot normalize
+another trade. Partial fills of one entry order retain their shared risk
+binding. Incomplete or mixed entry attribution leaves the trade out of
+learning while settlement still records its realized PnL. Previously
+persisted round-trip bindings remain readable.

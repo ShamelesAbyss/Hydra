@@ -604,10 +604,7 @@ impl Engine {
                     let risk_usd = load_decimal_kv(
                         &storage,
                         &format!("settlement_risk_rt:{}", lo.round_trip_id),
-                    )
-                    .or_else(|| {
-                        load_decimal_kv(&storage, &format!("settlement_risk_sym:{}", lo.symbol))
-                    });
+                    );
                     if let Some(s) = shadow_sample_from_verified(lo, risk_usd) {
                         learning_samples.push(s);
                     }
@@ -1343,28 +1340,24 @@ impl Engine {
 
         let (rts, newly_emitted) = store.recompute_and_commit()?;
         for lo in &newly_emitted {
-            let rt_opt = rts.iter().find(|r| r.round_trip_id == lo.round_trip_id);
-            let mut risk_usd: Option<Decimal> = None;
-            if let Some(rt) = rt_opt {
-                for eid in &rt.entry_fill_ids {
-                    if let Ok(Some(cloid)) = self
-                        .storage
-                        .get_meta_kv(&format!("settlement_fill_cloid:{eid}"))
-                    {
-                        if let Some(r) = load_decimal_kv(
-                            &self.storage,
-                            &format!("settlement_risk_intent:{cloid}"),
-                        ) {
-                            risk_usd = Some(r);
-                            break;
-                        }
+            let risk_usd = rts
+                .iter()
+                .find(|trip| trip.round_trip_id == lo.round_trip_id)
+                .and_then(|trip| {
+                    let mut order_ids = trip.entry_fill_ids.iter().map(|fill| {
+                        self.storage
+                            .get_meta_kv(&format!("settlement_fill_cloid:{fill}"))
+                            .ok()
+                            .flatten()
+                    });
+                    let first = order_ids.next()??;
+                    // Partial fills for a single order share its bound risk. A
+                    // missing fill link or multiple entry orders need distinct attribution.
+                    if !order_ids.all(|id| id.as_deref() == Some(first.as_str())) {
+                        return None;
                     }
-                }
-            }
-            if risk_usd.is_none() {
-                risk_usd =
-                    load_decimal_kv(&self.storage, &format!("settlement_risk_sym:{}", lo.symbol));
-            }
+                    load_decimal_kv(&self.storage, &format!("settlement_risk_intent:{first}"))
+                });
             if let Some(r) = risk_usd {
                 let _ = self.storage.set_meta_kv(
                     &format!("settlement_risk_rt:{}", lo.round_trip_id),
@@ -2900,10 +2893,6 @@ impl Engine {
                                     if risk_usd > Decimal::ZERO {
                                         let _ = self.storage.set_meta_kv(
                                             &format!("settlement_risk_intent:{}", intent.id),
-                                            &risk_usd.to_string(),
-                                        );
-                                        let _ = self.storage.set_meta_kv(
-                                            &format!("settlement_risk_sym:{}", sig.symbol),
                                             &risk_usd.to_string(),
                                         );
                                     }

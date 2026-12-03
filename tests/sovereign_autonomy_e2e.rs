@@ -879,7 +879,7 @@ async fn cognition_auto_disables_deteriorating_strategy_after_verified_losses() 
     let store = SettlementStore::open(storage.clone(), account.to_lowercase()).unwrap();
 
     let t0 = Utc::now().timestamp_millis() - 600_000;
-    for i in 0..5i64 {
+    for i in 0..6i64 {
         let open_ts = t0 + i * 60_000;
         let close_ts = open_ts + 30_000;
         let oid_base = (i as u64 + 1) * 10;
@@ -931,11 +931,18 @@ async fn cognition_auto_disables_deteriorating_strategy_after_verified_losses() 
         })
         .unwrap();
     let (_rts, emitted) = store.recompute_and_commit().unwrap();
-    assert!(
-        emitted.len() >= 5,
-        "expected >= 5 verified learning outcomes, got {}",
-        emitted.len()
-    );
+    assert_eq!(emitted.len(), 6, "all six round trips must settle");
+
+    // Include one settled trade with only symbol-level risk. The other
+    // trades have risk explicitly bound to their historical round trips.
+    for outcome in emitted.iter().take(5) {
+        storage
+            .set_meta_kv(
+                &format!("settlement_risk_rt:{}", outcome.round_trip_id),
+                "20",
+            )
+            .unwrap();
+    }
 
     let mut cfg = AppConfig::from_embedded_defaults(&work_root).unwrap();
     cfg.live_trading = false;
@@ -976,10 +983,10 @@ async fn cognition_auto_disables_deteriorating_strategy_after_verified_losses() 
     )
     .await
     .unwrap();
-    assert!(
-        engine.learning_samples().len() >= 5,
-        "expected engine to load >= 5 learning samples, got {}",
-        engine.learning_samples().len()
+    assert_eq!(
+        engine.learning_samples().len(),
+        5,
+        "only round trips with an explicit risk binding should enter learning"
     );
 
     let _ = engine.step_once(1).await.unwrap();
