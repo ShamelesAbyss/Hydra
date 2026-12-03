@@ -508,3 +508,12 @@ The isolated Windows desktop all-targets run passed 586 tests on
 `8a29b8d`. This covers the post-release research worker, Testnet proof wallet
 lock, frame timing diagnostics and settlement-specific COGNITION risk.
 The run used temporary profiles and offline fixtures.
+
+### Updater recovery from replacement failures
+
+The Windows handoff verifies and restarts the original executable when
+preflight fails after the cockpit exits. If a replacement fails and its
+rollback copy is missing or damaged, it restores from the independently
+verified backup. Both paths retain an error diagnostic. An isolated
+PowerShell exercise checked original bytes and restart requests using
+temporary files with process starts mocked.

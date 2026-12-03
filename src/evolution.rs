@@ -1282,12 +1282,25 @@ pub fn prepare_verified_restart_script(
            $newApp = Start-Process -FilePath $dest -PassThru
            if ($newApp.WaitForExit(3000)) {{ throw 'Updated application exited during startup' }}\r\n\
          }} catch {{\r\n\
-           if ($replaced -and (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -eq '{backup_sha}') {{
-               [IO.File]::Replace($previous, $dest, \"$dest.{attempt}.failed\")
-               Start-Process -FilePath $dest
-           }}
-           Set-Content -LiteralPath \"$PSCommandPath.error.txt\" -Value $_.Exception.Message\r\n\
-           throw\r\n\
+           $updateError = $_.Exception.Message\r\n\
+           try {{\r\n\
+             if ($replaced) {{\r\n\
+               $restore = $previous\r\n\
+               if (-not (Test-Path -LiteralPath $previous -PathType Leaf) -or (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '{backup_sha}') {{\r\n\
+                 if ((Get-FileHash -LiteralPath $backup -Algorithm SHA256).Hash -ne '{backup_sha}') {{ throw 'Backup checksum mismatch' }}\r\n\
+                 $restore = \"$dest.{attempt}.restore\"\r\n\
+                 [IO.File]::Copy($backup, $restore)\r\n\
+               }}\r\n\
+               if ((Get-FileHash -LiteralPath $restore -Algorithm SHA256).Hash -ne '{backup_sha}') {{ throw 'Rollback checksum mismatch' }}\r\n\
+               [IO.File]::Replace($restore, $dest, \"$dest.{attempt}.failed\")\r\n\
+             }}\r\n\
+             if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne '{backup_sha}') {{ throw 'Original executable could not be verified' }}\r\n\
+             Start-Process -FilePath $dest\r\n\
+           }} catch {{\r\n\
+             $updateError += \" | Recovery failed: $($_.Exception.Message)\"\r\n\
+           }}\r\n\
+           Set-Content -LiteralPath \"$PSCommandPath.error.txt\" -Value $updateError\r\n\
+           throw $updateError\r\n\
          }}\r\n",
         attempt = uuid::Uuid::new_v4(),
         sha = staged.sha256,
