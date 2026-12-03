@@ -554,3 +554,8 @@ shows progress while the read-only discovery runs.
 Wallet discovery failures now stay visible in Prepare Leviathan, alongside
 the retry control. Network changes and a new verification attempt clear the
 previous error. A worker spawn failure is reported immediately.
+
+Activation now waits for wallet discovery in progress. When discovery
+finishes, updated collateral feeds the boundary proposal before the cockpit
+checks queued activation. Failed discovery leaves activation blocked and
+points back to the existing retry control.

@@ -2071,6 +2071,8 @@ impl Cockpit {
 
     fn treasury_ready_for_activation(&self) -> bool {
         self.treasury.is_wallet_configured()
+            && !self.treasury.verifying()
+            && self.treasury.verification_error().is_none()
             && self.treasury.is_venue_verified()
             && self
                 .treasury
@@ -2147,7 +2149,7 @@ impl Cockpit {
                         let deployed_strategy = resp.deployed_strategy_config_sha3.clone();
                         let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
-                        if sup_ready && !first_tick_pending {
+                        if sup_ready && !first_tick_pending && !self.treasury.verifying() {
                             if let Some((
                                 net,
                                 limits,
@@ -2632,6 +2634,8 @@ impl Cockpit {
             }
             ui.label(if treasury_ok {
                 "Treasury verified and authorized for the selected network."
+            } else if self.treasury.verifying() {
+                "Wait for the wallet and market refresh to finish."
             } else {
                 "Complete wallet verification, authorization and risk acknowledgment in Treasury."
             });
@@ -2771,7 +2775,11 @@ impl Cockpit {
                             .engine_ipc_state
                             .as_ref()
                             .is_some_and(|s| s.pilot_active);
-                        let hint = if !treasury_ok {
+                        let hint = if self.treasury.verifying() {
+                            "Wait for wallet verification and market discovery to finish.".into()
+                        } else if self.treasury.verification_error().is_some() {
+                            "Retry wallet verification using the discovery control above.".into()
+                        } else if !treasury_ok {
                             format!("Authorize {} wallet in Treasury first", self.selected_network.label())
                         } else if !net_gate_ok {
                             "Complete the missing strategy, public paper or Testnet evidence listed in Prepare Leviathan.".into()
@@ -4693,6 +4701,7 @@ impl eframe::App for Cockpit {
         let treasury_events = self.treasury.poll(ui.ctx());
         if treasury_events.offering_illuminated {
             self.offering_pulse_at = Some(frame_start);
+            self.maybe_auto_propose_limits(false);
         }
         if treasury_events.emergency_suspended {
             self.send_engine_ipc_command(
