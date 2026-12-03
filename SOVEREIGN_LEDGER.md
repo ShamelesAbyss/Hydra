@@ -377,3 +377,12 @@ still starts whichever historical or paper checks are missing. If wallet
 verification, authorization or risk acknowledgment changes during supervised
 worker startup, the queued activation must pass the Treasury check again
 before dispatch. Activating a financial session still requires owner approval.
+
+### Testnet proof respects its approved budget
+
+Both cockpit proof controls reject invalid budgets and pass valid values
+without rounding them up to a larger dollar cap. The shared Testnet scenario
+fits quantity to the entered budget including estimated entry fees at the
+rounded venue price. If exchange minimums or lot size prevent a valid
+entry within that budget, the scenario returns before submitting an order.
+No live or Testnet exchange requests were used to verify this change.

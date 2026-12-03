@@ -56,6 +56,34 @@ pub struct TestnetQualifyReport {
     pub failure_reason: Option<String>,
 }
 
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn parse_proof_budget(input: &str) -> Result<f64> {
+    let max_notional = input
+        .trim()
+        .parse::<f64>()
+        .context("Enter a numeric Testnet proof budget in USD")?;
+    validate_proof_budget(max_notional)?;
+    Ok(max_notional)
+}
+
+pub(crate) fn validate_proof_budget(max_notional: f64) -> Result<()> {
+    ensure!(
+        max_notional.is_finite() && max_notional > 0.0 && max_notional <= 50.0,
+        "Testnet proof budget must be positive and at most $50"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn proof_budget_preserves_small_caps_and_rejects_invalid_inputs() {
+    assert_eq!(parse_proof_budget(" 10.25 ").unwrap(), 10.25);
+    assert_eq!(parse_proof_budget("50").unwrap(), 50.0);
+    for invalid in ["", "unknown", "NaN", "inf", "0", "-1", "50.01"] {
+        assert!(parse_proof_budget(invalid).is_err(), "{invalid}");
+    }
+}
+
 pub async fn run_testnet_scenario(
     params: &TestnetScenarioParams,
     venue: Arc<dyn VenueAdapter>,
@@ -67,6 +95,7 @@ pub async fn run_testnet_scenario(
         !venue.is_production_venue(),
         "Testnet qualification refused: venue is ProductionMainnet"
     );
+    validate_proof_budget(params.requested_max_notional_usd)?;
     let constraints = venue.instrument_constraints().await?;
     let c = constraints
         .get(&params.symbol)
@@ -112,8 +141,11 @@ pub async fn run_testnet_scenario(
 
     let snap = venue.snapshot(&params.symbol, 4).await?;
     let px_raw = Decimal::try_from(snap.mid * 1.005).context("invalid mid")?;
-    let qty_raw = (req_ntl / px_raw).round_dp(8);
-    let (limit_px, order_qty) = c.validate_and_round(px_raw, qty_raw, Decimal::ONE)?;
+    let (limit_px, order_qty) = c
+        .fit_entry_budget(px_raw, req_ntl, req_ntl, Decimal::ONE)
+        .context(
+            "No precision-valid entry fits the Testnet proof budget including estimated fees",
+        )?;
 
     let limits = RiskLimits {
         max_total_exposure_ratio: Decimal::new(90, 2),

@@ -917,6 +917,7 @@ pub fn run_auto_testnet_qualification(
         !cancel.load(Ordering::SeqCst),
         "testnet qualification cancelled"
     );
+    crate::testnet_qualify::validate_proof_budget(notional_usd)?;
     let profile = testnet_store.load_profile()?.ok_or_else(|| {
         anyhow!("Configure and authorize a Testnet wallet before running functional proof")
     })?;
@@ -960,7 +961,7 @@ pub fn run_auto_testnet_qualification(
             account: profile.dedicated_wallet_address,
             signer: profile.derived_signer_address,
             symbol,
-            requested_max_notional_usd: notional_usd.clamp(11.0, 50.0),
+            requested_max_notional_usd: notional_usd,
             trust_fingerprint: "autonomous_cockpit_testnet_proof".into(),
         };
         let artifact = work_root.join("testnet_qualify_report.json");

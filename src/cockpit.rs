@@ -1787,12 +1787,13 @@ impl Cockpit {
             return;
         }
         let work_root = self.base_data_dir.join("testnet").join("qualify_probe");
-        let notional = self
-            .pilot_max_order_usd
-            .trim()
-            .parse::<f64>()
-            .unwrap_or(12.0)
-            .clamp(11.0, 50.0);
+        let notional = match crate::testnet_qualify::parse_proof_budget(&self.pilot_max_order_usd) {
+            Ok(notional) => notional,
+            Err(error) => {
+                self.auto_testnet_proof_note = Some(error.to_string());
+                return;
+            }
+        };
         let handle = self.task_registry.register(
             "auto-testnet-proof",
             crate::autonomy::TaskKind::TestnetQualification,

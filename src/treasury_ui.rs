@@ -1688,11 +1688,19 @@ impl TreasuryWorkspace {
     }
 
     fn start_testnet_functional_qualify(&mut self, ctx: &egui::Context) {
+        let notional =
+            match crate::testnet_qualify::parse_proof_budget(&self.testnet_notional_input) {
+                Ok(notional) => notional,
+                Err(error) => {
+                    self.testnet_qualify_summary = None;
+                    self.testnet_qualify_error = Some(error.to_string());
+                    return;
+                }
+            };
         let wallet = self.testnet_wallet_input.trim().to_string();
         let mut raw_key = std::mem::take(&mut self.testnet_key_input);
         scrub_string(&mut self.testnet_key_input);
         let symbol = self.testnet_symbol_input.trim().to_ascii_uppercase();
-        let notional: f64 = self.testnet_notional_input.trim().parse().unwrap_or(12.0);
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         self.testnet_qualify_rx = Some(rx);
