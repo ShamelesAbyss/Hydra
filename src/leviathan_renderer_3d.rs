@@ -2,7 +2,7 @@
 //!
 //! Architecture:
 //! - Pass 1 (`shadow_pipeline`): GPU-skinned vertex shader renders Leviathan depth into a
-//!   `Depth32Float` shadow map (`1024^2` on High, `2048^2` on Ultra/Cinematic).
+//!   `Depth32Float` shadow map (`1024^2` on High, `1536^2` on Ultra/Cinematic).
 //! - Pass 2 (`hdr_target` `Rgba16Float` + `Depth32Float`):
 //!   - Atmospheric Gothic Sanctuary backdrop (volumetric amethyst god-rays, mist, drifting stars).
 //!   - GPU-skinned Opaque 3D Leviathan & Gothic Architecture with Cook-Torrance GGX PBR BRDF,
@@ -25,7 +25,7 @@ use eframe::egui::{self, Color32, Rect};
 use eframe::egui_wgpu::{self, wgpu};
 use std::borrow::Cow;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 // 2 mat4 (128B) + 5 vec4 (80B) + 21 head vec4s (336B) + 96 mat4 bones (6144B) = 6688B.
@@ -844,13 +844,18 @@ struct Targets3D {
     composite_bg: wgpu::BindGroup,
 }
 
+const MAP_PENDING: u8 = 0;
+const MAP_READY: u8 = 1;
+const MAP_FAILED: u8 = 2;
+
 struct GpuTimestampState {
     query_set: wgpu::QuerySet,
     resolve_buf: wgpu::Buffer,
     read_buf: wgpu::Buffer,
     timestamp_period_ns: f32,
     pending_read: bool,
-    mapped_ready: Arc<AtomicBool>,
+    map_result: Arc<AtomicU8>,
+    last_sample: Option<std::time::Instant>,
     last_pass_ms: Arc<AtomicU64>,
 }
 
@@ -893,8 +898,10 @@ pub fn compute_hdr_extent(rect_px: [u32; 2], quality: u8) -> (u32, u32, u32) {
     };
     let rw = ((rect_px[0].max(64) as f32) * scale).round() as u32;
     let rh = ((rect_px[1].max(64) as f32) * scale).round() as u32;
-    let hdr_w = rw.clamp(64, 2560);
-    let hdr_h = rh.clamp(64, 1440);
+    // Bucket nearby viewport sizes so a few pixels of layout motion don't
+    // recreate the HDR, depth, bloom and shadow resources every frame.
+    let hdr_w = rw.clamp(64, 2560).next_multiple_of(32);
+    let hdr_h = rh.clamp(64, 1440).next_multiple_of(32);
     let shadow_size = match quality {
         0 | 1 => 512,
         2 => 1024,
@@ -1481,7 +1488,8 @@ pub fn register_wgpu_3d_renderer(cc: &eframe::CreationContext<'_>) -> Option<Gpu
             read_buf,
             timestamp_period_ns: queue.get_timestamp_period(),
             pending_read: false,
-            mapped_ready: Arc::new(AtomicBool::new(false)),
+            map_result: Arc::new(AtomicU8::new(MAP_PENDING)),
+            last_sample: None,
             last_pass_ms: last_pass_ms.clone(),
         })
     } else {
@@ -1544,7 +1552,8 @@ impl egui_wgpu::CallbackTrait for Scene3DCallback {
         if let Some(ts) = res.timestamps.as_mut() {
             if ts.pending_read {
                 let _ = device.poll(wgpu::PollType::Poll);
-                if ts.mapped_ready.load(Ordering::Acquire) {
+                let map_result = ts.map_result.load(Ordering::Acquire);
+                if map_result == MAP_READY {
                     let slice = ts.read_buf.slice(..);
                     let data = slice.get_mapped_range();
                     if data.len() == 16 {
@@ -1560,8 +1569,12 @@ impl egui_wgpu::CallbackTrait for Scene3DCallback {
                     }
                     drop(data);
                     ts.read_buf.unmap();
-                    ts.mapped_ready.store(false, Ordering::Release);
+                }
+                if map_result != MAP_PENDING {
                     ts.pending_read = false;
+                    if map_result == MAP_FAILED {
+                        ts.last_pass_ms.store(0, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -1592,7 +1605,12 @@ impl egui_wgpu::CallbackTrait for Scene3DCallback {
             label: Some("leviathan_3d_encoder"),
         });
 
-        let use_ts = res.timestamps.as_ref().is_some_and(|t| !t.pending_read);
+        let now = std::time::Instant::now();
+        let use_ts = res.timestamps.as_ref().is_some_and(|t| {
+            !t.pending_read
+                && t.last_sample
+                    .is_none_or(|last| now.duration_since(last).as_millis() >= 250)
+        });
         let run_shadow = self.params.quality >= 2;
         let run_bloom = self.params.quality >= 1;
 
@@ -1738,18 +1756,21 @@ impl egui_wgpu::CallbackTrait for Scene3DCallback {
         if let Some(ts) = res.timestamps.as_mut().filter(|_| use_ts) {
             enc.resolve_query_set(&ts.query_set, 0..2, &ts.resolve_buf, 0);
             enc.copy_buffer_to_buffer(&ts.resolve_buf, 0, &ts.read_buf, 0, 16);
-            queue.submit([enc.finish()]);
-            let flag = ts.mapped_ready.clone();
-            ts.mapped_ready.store(false, Ordering::Release);
-            ts.read_buf
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |res| {
-                    if res.is_ok() {
-                        flag.store(true, Ordering::Release);
-                    }
-                });
+            let result = ts.map_result.clone();
+            result.store(MAP_PENDING, Ordering::Release);
+            // Keep diagnostic work in eframe's normal submission with the scene.
+            enc.map_buffer_on_submit(&ts.read_buf, wgpu::MapMode::Read, .., move |status| {
+                result.store(
+                    if status.is_ok() {
+                        MAP_READY
+                    } else {
+                        MAP_FAILED
+                    },
+                    Ordering::Release,
+                );
+            });
             ts.pending_read = true;
-            return Vec::new();
+            ts.last_sample = Some(now);
         }
 
         vec![enc.finish()]
@@ -1838,6 +1859,17 @@ mod tests {
         assert!(low.0 < high.0 && low.1 < high.1);
         assert!(cine.0 <= 2560 && cine.1 <= 1440);
         assert!(high.2 >= 1024);
+    }
+
+    #[test]
+    fn nearby_canvas_sizes_reuse_the_same_render_targets() {
+        for quality in 0..=4 {
+            assert_eq!(
+                compute_hdr_extent([1249, 687], quality),
+                compute_hdr_extent([1250, 688], quality),
+                "quality {quality}"
+            );
+        }
     }
 
     #[test]

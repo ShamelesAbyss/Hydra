@@ -331,3 +331,11 @@ window. Reduced motion avoids automatic detail changes while the cockpit is idle
 The resource governor uses UI-build p95 so intentional repaint intervals do not
 trigger research throttling. The frame-cadence regression covers caps from 15 to
 144 updates/s. Comparative native GPU and presentation timings remain open.
+
+The WGPU cockpit now batches scene timing with the regular frame submission
+and samples it at most four times per second. A failed timing read clears the
+displayed GPU sample and allows a fresh measurement. Nearby viewport sizes
+reuse offscreen targets within 32-pixel buckets. The HDR limits remain 2560
+by 1440. The published v2.2.6 packages passed exact-tag CI and all four package
+hashes matched the Evolution manifest. The standalone reported the expected
+version. Comparative Windows frame pacing is still open.
