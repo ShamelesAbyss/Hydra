@@ -654,3 +654,12 @@ public feed from a temporary profile. It stopped cleanly after 11 committed
 cycles with zero reconnects. The artifact recorded three verified mark
 cycles, passed the database integrity check and was accepted by the
 isolated TrustStore. No credentials or exchange orders were used.
+
+### Public historical research verification
+
+On `6741447`, the autonomous BTC and ETH research path processed 721
+aligned public bars and recorded a candidate with 16 simulated trades.
+The historical verdict was QUALIFIED_FOR_PILOT and its configuration digest
+matched the record accepted by the temporary TrustStore. This verifies the
+historical prerequisite in isolation. No wallet, exchange orders or funded
+activation were involved, and the temporary evidence was not deployed.
