@@ -690,3 +690,11 @@ immediate repaint. Focus changes clear the foreground timing sample window so
 background cadence does not drive adaptive graphics quality. Foreground cadence
 targets and the reduced-motion setting retain their existing behavior.
 Comparative Windows frame timings during capture remain pending.
+
+### WGPU render targets during layout animation
+
+The cockpit retains its current scene targets when the canvas shrinks by one
+32-pixel allocation bucket. This prevents repeated HDR, depth, bloom, and shadow
+resource creation when a layout oscillates around a bucket boundary. Larger
+shrinks and shadow resolution changes still rebuild the targets. The regression
+covers the allocation decision. Native frame timings during capture remain open.

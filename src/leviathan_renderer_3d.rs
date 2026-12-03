@@ -887,6 +887,8 @@ pub struct Leviathan3DResources {
     is_srgb: bool,
 }
 
+const HDR_EXTENT_BUCKET: u32 = 32;
+
 /// Resolution scaling capped cleanly to `<= 2560x1440` for bounded VRAM on RTX 4070 and weaker GPUs.
 pub fn compute_hdr_extent(rect_px: [u32; 2], quality: u8) -> (u32, u32, u32) {
     let scale = match quality {
@@ -900,14 +902,24 @@ pub fn compute_hdr_extent(rect_px: [u32; 2], quality: u8) -> (u32, u32, u32) {
     let rh = ((rect_px[1].max(64) as f32) * scale).round() as u32;
     // Bucket nearby viewport sizes so a few pixels of layout motion don't
     // recreate the HDR, depth, bloom and shadow resources every frame.
-    let hdr_w = rw.clamp(64, 2560).next_multiple_of(32);
-    let hdr_h = rh.clamp(64, 1440).next_multiple_of(32);
+    let hdr_w = rw.clamp(64, 2560).next_multiple_of(HDR_EXTENT_BUCKET);
+    let hdr_h = rh.clamp(64, 1440).next_multiple_of(HDR_EXTENT_BUCKET);
     let shadow_size = match quality {
         0 | 1 => 512,
         2 => 1024,
         _ => 1536,
     };
     (hdr_w, hdr_h, shadow_size)
+}
+
+/// Keep the larger allocation when an animated layout crosses back over a
+/// single bucket boundary. Growing still allocates the requested resolution.
+fn reuse_hdr_extent(requested: u32, allocated: u32) -> u32 {
+    if allocated >= requested && allocated - requested <= HDR_EXTENT_BUCKET {
+        allocated
+    } else {
+        requested
+    }
 }
 
 fn create_targets(
@@ -1584,7 +1596,15 @@ impl egui_wgpu::CallbackTrait for Scene3DCallback {
             ((self.rect.width() * ppp).round() as u32).max(64),
             ((self.rect.height() * ppp).round() as u32).max(64),
         ];
-        let (hdr_w, hdr_h, shadow_size) = compute_hdr_extent(rect_px, self.params.quality);
+        let (mut hdr_w, mut hdr_h, shadow_size) = compute_hdr_extent(rect_px, self.params.quality);
+        if let Some(targets) = res
+            .targets
+            .as_ref()
+            .filter(|t| t.shadow_size == shadow_size)
+        {
+            hdr_w = reuse_hdr_extent(hdr_w, targets.hdr_w);
+            hdr_h = reuse_hdr_extent(hdr_h, targets.hdr_h);
+        }
         let need_rebuild = res
             .targets
             .as_ref()
@@ -1859,6 +1879,13 @@ mod tests {
         assert!(low.0 < high.0 && low.1 < high.1);
         assert!(cine.0 <= 2560 && cine.1 <= 1440);
         assert!(high.2 >= 1024);
+    }
+
+    #[test]
+    fn animated_canvas_crossing_a_bucket_does_not_reallocate_in_both_directions() {
+        assert_eq!(reuse_hdr_extent(1024, 992), 1024);
+        assert_eq!(reuse_hdr_extent(992, 1024), 1024);
+        assert_eq!(reuse_hdr_extent(960, 1024), 960);
     }
 
     #[test]
