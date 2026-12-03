@@ -430,3 +430,10 @@ Periodic engine status checks leave the IPC descriptor lookup on the
 background IPC thread. The cockpit render thread queues the status query
 and consumes its response without querying filesystem metadata on each
 poll. Authenticated command handling remains in the same worker.
+
+### Qualification freshness in the cockpit
+
+The Treasury cache now discards an in-flight lookup when an evidence refresh
+invalidates it. An expired cached record stops showing as verified at its
+deadline, even before the background lookup completes. Mainnet preparation
+also distinguishes waiting for evidence from an active public-paper run.

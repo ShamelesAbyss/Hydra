@@ -359,6 +359,8 @@ impl TreasuryWorkspace {
 
     pub fn invalidate_trusted_cache(&mut self) {
         self.trusted_cache = None;
+        self.trusted_rx = None;
+        self.trusted_in_flight = false;
     }
 
     /// Non-blocking TrustStore readiness lookup for the GUI thread: drains completed background
@@ -416,7 +418,19 @@ impl TreasuryWorkspace {
 
         if let Some((sha, _, cached)) = &self.trusted_cache {
             if *sha == active_cfg_sha {
-                return cached.clone();
+                let mut readiness = cached.clone();
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                for status in &mut readiness.statuses {
+                    if status.satisfied
+                        && status.expires_at_ms.is_none_or(|expiry| now_ms >= expiry)
+                    {
+                        status.satisfied = false;
+                        status.reason =
+                            "The last verified record has expired or has no valid deadline.".into();
+                        readiness.all_satisfied = false;
+                    }
+                }
+                return readiness;
             }
         }
         let binding = crate::trusted_evidence::DeploymentBinding::current(&active_cfg_sha);

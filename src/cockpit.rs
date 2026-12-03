@@ -2631,6 +2631,12 @@ impl Cockpit {
             let paper_missing = evidence_missing(TrustedEvidenceKind::PublicPaperLifecycle);
             if self.selected_network.is_mainnet() {
                 ui.label("Restricted Mainnet sessions require current strategy, paper lifecycle and Testnet evidence. Unattended Mainnet certification is a separate gate.");
+                if trusted.statuses.is_empty() {
+                    ui.label("Qualification evidence is unavailable or still being checked.");
+                }
+                if self.auto_public_paper_rx.is_some() {
+                    ui.label("Public paper preparation is running on public market data.");
+                }
                 for status in &trusted.statuses {
                     let (label, next_action) = match status.kind {
                         TrustedEvidenceKind::HistoricalOosQualification => (
