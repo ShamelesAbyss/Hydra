@@ -4573,10 +4573,12 @@ impl Cockpit {
             #[cfg(not(feature = "desktop-wgpu"))]
             let gpu_str = "GPU timing unavailable".to_string();
             ui.label(format!(
-                "Observed {} UI samples · cadence p50 {:.2} / p95 {:.2} ms · UI-build CPU p50 {:.2} / p95 {:.2} ms · Effective LOD: {:?} ({}) · {}",
+                "Observed {} UI samples · update interval p50 {:.2} / p95 {:.2} / p99 {:.2} / max {:.2} ms · UI-build CPU p50 {:.2} / p95 {:.2} ms · Effective LOD: {:?} ({}) · {}",
                 s.samples,
                 s.cadence_p50_ms,
                 s.cadence_p95_ms,
+                s.cadence_p99_ms,
+                s.cadence_max_ms,
                 s.ui_build_p50_ms,
                 s.ui_build_p95_ms,
                 self.effective_quality,

@@ -141,6 +141,8 @@ pub struct FrameSummary {
     pub samples: usize,
     pub cadence_p50_ms: f64,
     pub cadence_p95_ms: f64,
+    pub cadence_p99_ms: f64,
+    pub cadence_max_ms: f64,
     pub ui_build_p50_ms: f64,
     pub ui_build_p95_ms: f64,
     /// Median cadence converted to an observed UI update rate, not GPU timing.
@@ -226,6 +228,8 @@ impl FrameStats {
             samples: self.samples.len(),
             cadence_p50_ms: median,
             cadence_p95_ms: percentile(&cadence, 95),
+            cadence_p99_ms: percentile(&cadence, 99),
+            cadence_max_ms: percentile(&cadence, 100),
             ui_build_p50_ms: percentile(&build, 50),
             ui_build_p95_ms: percentile(&build, 95),
             median_updates_per_second: 1000.0 / median,
@@ -398,15 +402,18 @@ mod tests {
     #[test]
     fn percentile_tail_does_not_disappear_into_average() {
         let mut s = FrameStats::default();
-        for _ in 0..90 {
+        for _ in 0..97 {
             s.record_seconds(0.01, 0.001);
         }
-        for _ in 0..10 {
+        for _ in 0..2 {
             s.record_seconds(0.1, 0.02);
         }
+        s.record_seconds(0.2, 0.03);
         let a = s.summary().unwrap();
         assert_eq!(a.cadence_p50_ms, 10.0);
-        assert_eq!(a.cadence_p95_ms, 100.0);
-        assert_eq!(a.ui_build_p95_ms, 20.0);
+        assert_eq!(a.cadence_p95_ms, 10.0);
+        assert_eq!(a.cadence_p99_ms, 100.0);
+        assert_eq!(a.cadence_max_ms, 200.0);
+        assert_eq!(a.ui_build_p95_ms, 1.0);
     }
 }

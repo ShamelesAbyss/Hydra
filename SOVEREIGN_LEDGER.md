@@ -485,3 +485,10 @@ All five jobs passed for the v2.2.7 tag. Independent public downloads matched
 the Evolution manifest and published SHA-256 values for the standalone,
 portable Windows package, Linux package and exact-tag source. The downloaded
 Windows standalone reported version 2.2.7. No funded session was launched.
+
+### Cockpit timing outliers
+
+The Graphics panel now displays p99 and maximum UI update intervals from the
+same bounded measurement window as p50 and p95. This exposes brief stalls
+that p95 alone can miss. The regression injects three long updates among 100
+samples and verifies that the measured tail and maximum remain visible.
