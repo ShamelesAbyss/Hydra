@@ -1,5 +1,10 @@
 # Project Leviathan milestone completion matrix
 
+The v2.2.6 candidate adds supervised shadow research, safer grant dispatch,
+wallet-aware FANG arbitration and cockpit frame-time improvements. Full
+credentialed Windows activation, exchange-backed Testnet lifecycle evidence
+and comparative native render measurements remain open.
+
 The v2.2.5 candidate advances HUNTER market ranking, ORACLE and GENESIS
 scheduled research, AEGIS sizing, and NEXUS startup recovery through the
 cockpit. FANG candidates remain subject to strategy evidence and approved

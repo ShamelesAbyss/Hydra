@@ -1,4 +1,23 @@
-# v2.2.5 | AUTONOMOUS LEVIATHAN
+# v2.2.6 | SUPERVISED OPERATIONS
+
+- The supervised worker schedules shadow research during an active grant,
+  independently of the cockpit. Grant replacement, revoked supervision, and
+  slow engine ticks cancel work. Shadow results cannot authorize deployment.
+- FANG ranks candidates within the approved strategy and instruments, then
+  sizes them down to remaining planning capacity. The cockpit explains a
+  below-minimum candidate and the engine enforces venue precision and risk.
+- The cockpit checks worker recovery, protective stops and fresh engine
+  progress before dispatching approved consent. Renew Supervision Lease uses
+  the worker's reported session ID and still requires an operator click.
+- The renderer refreshes performance summaries four times per second while
+  recording every frame. Adaptive detail reacts to long frame times.
+
+The release retains explicit owner consent and all exchange and recovery
+gates. Offline coverage includes the $19.88 fixture and supervised lifecycle.
+Funded Windows activation and exchange-backed Testnet execution remain
+unverified. The render changes have no measured preview playback result.
+
+## v2.2.5 | AUTONOMOUS LEVIATHAN
 
 - Awaken Leviathan starts wallet discovery, historical research and public-paper
   preparation from the Windows cockpit. Session consent is tied to the selected

@@ -1,5 +1,9 @@
 # HYDRA — Project Leviathan engineering handoff
 
+The v2.2.6 candidate combines worker-owned research, grant-scoped planning,
+activation checks and cockpit performance changes. The latest verified
+public release is v2.2.5.
+
 The published v2.2.5 release integrates Awaken, recurring cockpit research, wallet-aware
 market selection, and fee-inclusive entry sizing. Existing approval, settlement,
 recovery and Watchdog gates apply. Exchange-backed Testnet lifecycle and
@@ -7,7 +11,7 @@ unattended Mainnet certification remain open.
 
 The v2.2.4 activation preparation checkpoint makes the restricted grant
 prerequisites visible in the cockpit and separates evidence readiness from
-owner authorization. The latest verified public release is v2.2.4.
+owner authorization.
 See the [Sovereign ledger](SOVEREIGN_LEDGER.md) for activation gate
 coverage and the remaining automation and validation work.
 

@@ -1,3 +1,10 @@
+## 2.2.6 — Supervised Operations
+
+- Moved active-session shadow research into the supervised worker.
+- Scoped planning to the approved grant and sized down oversized candidates.
+- Made activation holds visible and required fresh engine progress.
+- Reduced render-thread telemetry work and made adaptive detail consider frame-time tails.
+
 ## 2.2.5 — Autonomous Leviathan
 
 - Unified wallet discovery, qualification preparation and explicit startup in the cockpit.

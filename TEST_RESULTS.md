@@ -1,5 +1,9 @@
 # Release verification
 
+The v2.2.6 candidate includes the tested offline grant sizing, recovery,
+Watchdog and research scheduler changes from main. Tagged release
+verification and checks of the public packages are pending.
+
 The v2.2.5 development checks use isolated Windows profiles, loopback
 transports and the offline $19.88 wallet fixture. The fee-inclusive sizing
 regression and nine offline awakening, monitored-pilot, and sovereign

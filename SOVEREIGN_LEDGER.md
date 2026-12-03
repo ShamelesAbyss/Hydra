@@ -288,3 +288,7 @@ Worker activation now also requires a completed tick within 30 seconds.
 The cockpit explains the stale-tick hold, and the worker independently checks
 freshness at authorization time. Offline tests check missing, future and
 expired tick timestamps.
+
+The v2.2.6 candidate packages the verified main changes since v2.2.5.
+Its release notes distinguish offline lifecycle coverage from exchange proof
+and record the limits of the current Windows performance measurements.
