@@ -257,3 +257,9 @@ cached measurements. Adaptive scene quality considers sustained slow median
 cadence and long-tail stalls, and waits for a stable tail before raising detail.
 Resolving the approved family no longer allocates a strategy list on each
 frame, and the default configuration digest is computed once per process.
+
+Supervised FANG arbitration now sizes a candidate down to the remaining
+symbol and portfolio budgets instead of discarding it before the engine
+can apply lot rounding and fee-aware sizing. Offline and research callers
+retain strict rejection of oversized inputs. A plan remains advisory and
+entry prices, minimum notional and protections are checked at execution.

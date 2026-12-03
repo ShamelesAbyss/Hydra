@@ -925,7 +925,11 @@ impl FangUnifiedPlanner {
             });
         }
         let generated_candidates = candidates.len();
-        let report = plan(&candidates, budget)?;
+        let report = if scope.is_some() {
+            crate::fang_planner::plan_sized_entries(&candidates, budget)?
+        } else {
+            plan(&candidates, budget)?
+        };
         Ok(UnifiedPlanOutput {
             registry_version: REGISTRY_VERSION.into(),
             report,

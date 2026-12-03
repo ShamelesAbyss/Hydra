@@ -60,6 +60,21 @@ pub struct PlanningReport {
 /// Priority: confidence descending, expected edge descending, oldest signal,
 /// strategy name, symbol and unique candidate ID ascending. Input order has no effect.
 pub fn plan(candidates: &[PlanCandidate], budget: &PlanningBudget) -> Result<PlanningReport> {
+    plan_inner(candidates, budget, false)
+}
+
+pub(crate) fn plan_sized_entries(
+    candidates: &[PlanCandidate],
+    budget: &PlanningBudget,
+) -> Result<PlanningReport> {
+    plan_inner(candidates, budget, true)
+}
+
+fn plan_inner(
+    candidates: &[PlanCandidate],
+    budget: &PlanningBudget,
+    size_down: bool,
+) -> Result<PlanningReport> {
     ensure!(candidates.len() <= 10_000, "candidate budget exceeded");
     ensure!(
         budget.approved_symbols.len() <= 1_000
@@ -108,6 +123,14 @@ pub fn plan(candidates: &[PlanCandidate], budget: &PlanningBudget) -> Result<Pla
     let mut remaining = budget.total_remaining_notional;
     for c in ranked {
         let s = &c.signal;
+        let symbol_budget = budget.per_symbol_remaining_notional.get(&s.symbol).copied();
+        let requested = if size_down {
+            symbol_budget.map_or(c.requested_notional, |cap| {
+                c.requested_notional.min(cap).min(remaining)
+            })
+        } else {
+            c.requested_notional
+        };
         let valid = !s.strategy.is_empty()
             && s.strategy.len() <= 128
             && !s.symbol.is_empty()
@@ -140,10 +163,14 @@ pub fn plan(candidates: &[PlanCandidate], budget: &PlanningBudget) -> Result<Pla
         } else if claimed.contains(&s.symbol) {
             Some(RejectionReason::SymbolAlreadySelected)
         } else {
-            match budget.per_symbol_remaining_notional.get(&s.symbol) {
+            match symbol_budget {
                 None => Some(RejectionReason::MissingSymbolBudget),
-                Some(v) if c.requested_notional > *v => Some(RejectionReason::SymbolBudgetExceeded),
-                _ if c.requested_notional > remaining => Some(RejectionReason::TotalBudgetExceeded),
+                Some(v) if v <= Decimal::ZERO || requested > v => {
+                    Some(RejectionReason::SymbolBudgetExceeded)
+                }
+                _ if requested <= Decimal::ZERO || requested > remaining => {
+                    Some(RejectionReason::TotalBudgetExceeded)
+                }
                 _ => None,
             }
         };
@@ -154,16 +181,19 @@ pub fn plan(candidates: &[PlanCandidate], budget: &PlanningBudget) -> Result<Pla
             });
         } else {
             let next = remaining
-                .checked_sub(c.requested_notional)
+                .checked_sub(requested)
                 .ok_or_else(|| anyhow::anyhow!("budget subtraction overflow"))?;
             ensure!(
-                remaining.checked_sub(next) == Some(c.requested_notional)
-                    && next.checked_add(c.requested_notional) == Some(remaining),
+                remaining.checked_sub(next) == Some(requested)
+                    && next.checked_add(requested) == Some(remaining),
                 "budget subtraction loses decimal precision"
             );
             remaining = next;
             claimed.insert(s.symbol.clone());
-            selected.push(c.clone());
+            selected.push(PlanCandidate {
+                requested_notional: requested,
+                ..c.clone()
+            });
         }
     }
     Ok(PlanningReport { schema_version: 1, research_only: true, execution_authorized: false,
@@ -640,6 +670,28 @@ mod tests {
             occupied_symbols: BTreeMap::new(),
             confidence_floor: 0.5,
         }
+    }
+    #[test]
+    fn supervised_planning_only_reduces_entries_to_available_capacity() {
+        let mut constraints = budget();
+        constraints.total_remaining_notional = Decimal::new(1001, 2);
+        constraints
+            .per_symbol_remaining_notional
+            .insert("ETH".into(), Decimal::TEN);
+        constraints
+            .per_symbol_remaining_notional
+            .insert("BTC".into(), Decimal::ZERO);
+        let mut entry = candidate("eth", "ETH");
+        entry.requested_notional = Decimal::from(15);
+        assert!(plan(&[entry.clone()], &constraints)
+            .unwrap()
+            .selected
+            .is_empty());
+        let report = plan_sized_entries(&[entry, candidate("btc", "BTC")], &constraints).unwrap();
+        assert_eq!(report.selected.len(), 1);
+        assert_eq!(report.selected[0].requested_notional, Decimal::TEN);
+        assert_eq!(report.remaining_notional, Decimal::new(1, 2));
+        assert!(!report.execution_authorized);
     }
     #[test]
     fn permutation_invariant_ties_one_owner_and_exact_decimal_allocation() {
