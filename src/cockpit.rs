@@ -2610,6 +2610,21 @@ impl Cockpit {
                         "At the verified equity, this strategy would size an entry at ${strategy_size:.2}. The venue minimum is $10 before fees. Hydra skips entries below that minimum."
                     ));
                 }
+                let verified_label = format!("Verified at {}", wallet.verified_at);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(verified_label).small().color(MUTED));
+                    if ui
+                        .add_enabled(!self.treasury.verifying(), egui::Button::new("Refresh collateral and markets"))
+                        .on_hover_text("Update account and market data before reviewing session boundaries.")
+                        .clicked()
+                    {
+                        self.treasury.trigger_active_wallet_discovery(ui.ctx());
+                    }
+                    if self.treasury.verifying() {
+                        ui.spinner();
+                        ui.label("Refreshing");
+                    }
+                });
             }
             ui.label(if treasury_ok {
                 "Treasury verified and authorized for the selected network."

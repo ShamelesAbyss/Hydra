@@ -543,3 +543,10 @@ The v2.2.8 candidate packages the updater recovery, cockpit timing,
 Testnet proof isolation, evidence freshness and settlement attribution
 work. All 589 Windows desktop tests passed in an isolated profile.
 Tag CI and independent verification of the published packages are pending.
+
+### Wallet snapshot freshness is visible in preparation
+
+The Prepare Leviathan panel shows when the wallet snapshot was verified.
+The same panel can refresh collateral and market data without navigating
+into Treasury. The refresh drives the existing boundary proposal logic and
+shows progress while the read-only discovery runs.
