@@ -525,3 +525,10 @@ restarts the previous executable. Evolution reads the report at startup and
 surfaces it in the update workspace. A new handoff clears the previous
 report. A Windows PowerShell probe confirmed the failure was visible before
 the mocked recovery launch.
+
+### Update preparation stays responsive
+
+Evolution verifies the staged package, writes the backup and prepares the
+Windows handoff on a background thread. Before launching the restart it
+rechecks maintenance readiness in the open Evolution workspace. A failed
+worker or navigation away from Evolution cannot trigger a late restart.

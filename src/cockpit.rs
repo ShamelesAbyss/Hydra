@@ -4684,7 +4684,9 @@ impl eframe::App for Cockpit {
         }
         self.poll_engine_ipc(frame_start, false);
         self.poll_autonomy_jobs(frame_start, ui);
-        let evo_events = self.evolution.poll(ui.ctx());
+        let evo_events = self
+            .evolution
+            .poll(ui.ctx(), self.workspace == Workspace::Evolution);
         if evo_events.genesis_pulse {
             self.research_changed_at[6] = Some(frame_start);
         }

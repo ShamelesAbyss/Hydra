@@ -31,6 +31,7 @@ pub struct EvolutionEvents {
 enum WorkerReply {
     Checked(Result<UpdateCheckReport, String>),
     Staged(Result<StagedUpdate, String>),
+    InstallPrepared(Result<PathBuf, String>),
 }
 
 pub struct EvolutionWorkspace {
@@ -40,6 +41,8 @@ pub struct EvolutionWorkspace {
     updates_root: PathBuf,
     checking: bool,
     downloading: bool,
+    preparing_install: Option<bool>,
+    prepared_handoff: Option<PathBuf>,
     progress: Arc<DownloadProgress>,
     rx: Option<Receiver<WorkerReply>>,
     report: Option<UpdateCheckReport>,
@@ -61,6 +64,8 @@ impl Default for EvolutionWorkspace {
             updates_root,
             checking: false,
             downloading: false,
+            preparing_install: None,
+            prepared_handoff: None,
             progress: Arc::new(DownloadProgress::default()),
             rx: None,
             report: None,
@@ -73,7 +78,7 @@ impl Default for EvolutionWorkspace {
 
 impl EvolutionWorkspace {
     pub fn is_busy(&self) -> bool {
-        self.checking || self.downloading
+        self.checking || self.downloading || self.preparing_install.is_some()
     }
 
     pub fn update_available_tag(&self) -> Option<&str> {
@@ -156,14 +161,85 @@ impl EvolutionWorkspace {
             .ok();
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) -> EvolutionEvents {
+    fn prepare_install(
+        &mut self,
+        staged: StagedUpdate,
+        gate: MaintenanceGate,
+        checksum_only: bool,
+        ctx: &egui::Context,
+    ) {
+        let root = self.updates_root.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("hydra-evolution-install".into())
+            .spawn(move || {
+                let result = (|| {
+                    let exe = std::env::current_exe()?;
+                    evolution::prepare_verified_restart_script(
+                        &staged,
+                        &gate,
+                        &exe,
+                        &root,
+                        checksum_only,
+                    )
+                })()
+                .map_err(|error| format!("{error:#}"));
+                let _ = tx.send(WorkerReply::InstallPrepared(result));
+                ctx.request_repaint();
+            }) {
+            Ok(_) => {
+                self.rx = Some(rx);
+                self.preparing_install = Some(true);
+                self.status_banner = Some((
+                    true,
+                    "Verifying the package and backing up the executable.".into(),
+                ));
+            }
+            Err(error) => {
+                self.status_banner = Some((
+                    false,
+                    format!("Could not start update preparation: {error}"),
+                ))
+            }
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context, workspace_open: bool) -> EvolutionEvents {
         let mut events = EvolutionEvents::default();
-        if self.is_busy() {
-            ctx.request_repaint();
+        if !workspace_open {
+            if let Some(approved) = &mut self.preparing_install {
+                *approved = false;
+            }
+        }
+        if !workspace_open && self.prepared_handoff.take().is_some() {
+            self.status_banner = Some((
+                false,
+                "Update prepared, but Evolution was closed. Approve installation again to restart."
+                    .into(),
+            ));
+        }
+        if workspace_open && self.downloading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let mut finished = false;
         if let Some(rx) = &self.rx {
-            if let Ok(reply) = rx.try_recv() {
+            let reply = match rx.try_recv() {
+                Ok(reply) => Some(reply),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    finished = true;
+                    self.checking = false;
+                    self.downloading = false;
+                    self.preparing_install = None;
+                    self.status_banner = Some((
+                        false,
+                        "The update worker stopped before reporting a result.".into(),
+                    ));
+                    None
+                }
+            };
+            if let Some(reply) = reply {
                 finished = true;
                 events.genesis_pulse = true;
                 match reply {
@@ -187,6 +263,14 @@ impl EvolutionWorkspace {
                             ),
                         ));
                         self.staged = Some(staged);
+                    }
+                    WorkerReply::InstallPrepared(result) => {
+                        let approval_current = self.preparing_install.take() == Some(true);
+                        match result {
+                            Ok(script) if workspace_open && approval_current => self.prepared_handoff = Some(script),
+                            Ok(_) => self.status_banner = Some((false, "Update prepared, but Evolution was closed. Approve installation again to restart.".into())),
+                            Err(error) => self.status_banner = Some((false, format!("Install preparation refused: {error}"))),
+                        }
                     }
                     WorkerReply::Staged(Err(err)) => {
                         self.downloading = false;
@@ -217,6 +301,20 @@ impl EvolutionWorkspace {
         if engine_descriptor_present {
             gate.safe_to_install = false;
             gate.blockers.push("An engine endpoint is still registered. Stop the supervised engine and resolve outstanding execution before updating.".into());
+        }
+
+        if let Some(script) = self.prepared_handoff.take() {
+            if gate.safe_to_install {
+                match evolution::launch_restart_handoff(&script) {
+                    Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(error) => {
+                        self.status_banner =
+                            Some((false, format!("Update could not start: {error:#}")))
+                    }
+                }
+            } else {
+                self.status_banner = Some((false, "Maintenance readiness changed during preparation. Resolve the current blockers before retrying.".into()));
+            }
         }
 
         // Header bar
@@ -569,7 +667,7 @@ impl EvolutionWorkspace {
                     );
                     ui.add_space(4.0);
                     let checksum_only = staged.checksum_install_allowed();
-                    let can_apply = cfg!(windows) && gate.safe_to_install && (staged.auto_install_allowed() || checksum_only);
+                    let can_apply = cfg!(windows) && !self.is_busy() && gate.safe_to_install && (staged.auto_install_allowed() || checksum_only);
                     if checksum_only {
                         ui.colored_label(AMBER, "Official GitHub package with matching SHA-256. Release signature is unavailable.");
                     }
@@ -581,29 +679,7 @@ impl EvolutionWorkspace {
                             ),
                         );
                         if apply_btn.clicked() {
-                            if let Ok(exe) = std::env::current_exe() {
-                                match evolution::prepare_verified_restart_script(
-                                    &staged,
-                                    &gate,
-                                    &exe,
-                                    &self.updates_root,
-                                    checksum_only,
-                                ) {
-                                    Ok(script) => {
-                                        match evolution::launch_restart_handoff(&script) {
-                                            Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                                            Err(error) => self.status_banner = Some((false, format!("Update could not start: {error:#}"))),
-                                        }
-                                    }
-                                    Err(err) => {
-                                        self.status_banner = Some((
-                                            false,
-                                            format!("Install preparation refused: {err:#}"),
-                                        ));
-                                    }
-                                }
-                                self.diagnostics = evolution::load_diagnostics(&self.updates_root);
-                            }
+                            self.prepare_install(staged.clone(), gate.clone(), checksum_only, ui.ctx());
                         }
                         if !staged.auto_install_allowed() && !checksum_only {
                             ui.label(
@@ -621,7 +697,13 @@ impl EvolutionWorkspace {
         // Backup & Diagnostics section
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Create Backup of Current Executable").clicked() {
+            if ui
+                .add_enabled(
+                    !self.is_busy(),
+                    egui::Button::new("Create Backup of Current Executable"),
+                )
+                .clicked()
+            {
                 if let Ok(exe) = std::env::current_exe() {
                     match evolution::backup_executable(
                         &exe,
