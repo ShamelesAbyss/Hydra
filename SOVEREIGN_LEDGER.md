@@ -663,3 +663,12 @@ The historical verdict was QUALIFIED_FOR_PILOT and its configuration digest
 matched the record accepted by the temporary TrustStore. This verifies the
 historical prerequisite in isolation. No wallet, exchange orders or funded
 activation were involved, and the temporary evidence was not deployed.
+
+### Supervised activation regression after qualification changes
+
+On `5d4e593`, all ten Windows integration tests in
+`true_awakening_e2e` and `sovereign_autonomy_e2e` passed in an isolated
+profile. The fixture paths cover supervised activation, consent and
+Watchdog denials, controlled close, settlement-driven learning, and
+Testnet lifecycle and wallet ownership. These results are from controlled
+transports and do not certify exchange execution or funded activation.
