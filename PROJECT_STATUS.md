@@ -1,5 +1,8 @@
 # HYDRA — Project Leviathan engineering handoff
 
+The v2.2.8 candidate advances update recovery, frame diagnostics and Testnet
+wallet isolation. Tag and public package verification are pending.
+
 The published v2.2.7 release advances cockpit frame pacing, Testnet
 preparation, supervision and research qualification. The published package
 hashes match the Evolution manifest. Funded activation and live Testnet evidence remain open.

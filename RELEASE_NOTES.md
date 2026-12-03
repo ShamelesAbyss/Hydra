@@ -1,4 +1,24 @@
-# v2.2.7 | COCKPIT AND QUALIFICATION
+# v2.2.8 | OPERATIONAL RELIABILITY
+
+- Evolution prepares updates in a background worker and rechecks maintenance
+  readiness before starting the handoff. Leaving the workspace cancels the
+  pending restart. If installation fails, Evolution reports the failure and
+  restores the previous executable from a verified copy when available.
+- Cockpit timing shows p99 and maximum UI update intervals. Periodic engine
+  status probes and research artifact checks run off the render thread.
+- Automated Testnet proof holds an exclusive wallet lock and selects a flat
+  market with an entry that fits the proof budget and venue precision.
+- The decision feed explains when a strategy is waiting for a setup, why
+  FANG rejected a candidate, and how the displayed market regime was chosen.
+- COGNITION uses risk bound to the actual trade. Shadow research interrupted
+  by engine load can retry once capacity returns. Expired evidence stops
+  displaying as verified at its recorded deadline.
+
+The patch preserves explicit approval and the existing execution safeguards.
+Funded Windows activation, real Testnet execution and comparative native
+frame pacing under load remain unverified.
+
+## v2.2.7 | COCKPIT AND QUALIFICATION
 
 - The cockpit adapts scene detail to the current frame cap. WGPU timing
   diagnostics share the normal frame submission, and small canvas resizes

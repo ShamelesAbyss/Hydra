@@ -1,5 +1,10 @@
 # Project Leviathan milestone completion matrix
 
+The v2.2.8 candidate advances cockpit responsiveness, update recovery,
+settlement-based COGNITION learning and wallet-exclusive Testnet proof.
+Funded activation, Testnet exchange evidence and native frame measurements
+remain open.
+
 The published v2.2.7 release integrates Testnet strategy research into preparation,
 checks each proof order against its entered budget, separates strategy
 selection from holdout qualification and reduces WGPU rendering overhead.

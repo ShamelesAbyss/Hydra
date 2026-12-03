@@ -536,3 +536,10 @@ worker or navigation away from Evolution cannot trigger a late restart.
 The Evolution state tests cover navigating away and returning before
 preparation completes, and a worker disconnect before it reports a result.
 Both use isolated update directories and avoid starting any process.
+
+### v2.2.8 release preparation
+
+The v2.2.8 candidate packages the updater recovery, cockpit timing,
+Testnet proof isolation, evidence freshness and settlement attribution
+work. All 589 Windows desktop tests passed in an isolated profile.
+Tag CI and independent verification of the published packages are pending.

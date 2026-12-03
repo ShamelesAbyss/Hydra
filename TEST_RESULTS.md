@@ -1,5 +1,10 @@
 # Release verification
 
+The v2.2.8 candidate adds isolated Evolution recovery and UI state checks,
+Testnet wallet ownership coverage and settlement risk attribution. The
+isolated Windows desktop all-targets run passed 589 tests. Exact-tag CI and
+independent package verification are pending.
+
 The v2.2.7 release passed all five exact-tag CI jobs. The isolated Windows
 desktop all-targets run passed 583 tests. Independent downloads of the four
 public packages matched their SHA-256 checksums and the Evolution manifest

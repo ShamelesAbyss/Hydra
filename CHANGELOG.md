@@ -1,3 +1,12 @@
+## 2.2.8 — Operational Reliability
+
+- Moved Evolution update preparation off the render thread and verified
+  Windows rollback and late-restart cancellation in isolated tests.
+- Improved Testnet wallet isolation and precision-aware proof selection.
+- Improved evidence freshness, trade-specific learning and strategy reporting.
+- Exposed short cockpit timing stalls and moved periodic file checks off the
+  render thread.
+
 ## 2.2.7 — Cockpit and Qualification
 
 - Reduced WGPU render target churn and batched diagnostic submissions.
