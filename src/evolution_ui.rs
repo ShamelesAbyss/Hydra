@@ -53,7 +53,12 @@ pub struct EvolutionWorkspace {
 
 impl Default for EvolutionWorkspace {
     fn default() -> Self {
-        let updates_root = evolution::updates_root_dir();
+        Self::with_updates_root(evolution::updates_root_dir())
+    }
+}
+
+impl EvolutionWorkspace {
+    fn with_updates_root(updates_root: PathBuf) -> Self {
         let diagnostics = evolution::load_diagnostics(&updates_root);
         let status_banner = evolution::load_last_handoff_error(&updates_root)
             .map(|message| (false, format!("Last update failed. {message}")));
@@ -74,9 +79,6 @@ impl Default for EvolutionWorkspace {
             status_banner,
         }
     }
-}
-
-impl EvolutionWorkspace {
     pub fn is_busy(&self) -> bool {
         self.checking || self.downloading || self.preparing_install.is_some()
     }
@@ -796,5 +798,49 @@ impl EvolutionWorkspace {
         }
 
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_evolution_invalidates_pending_install_even_after_returning() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = EvolutionWorkspace::with_updates_root(root.path().into());
+        let context = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        workspace.rx = Some(rx);
+        workspace.preparing_install = Some(true);
+
+        workspace.poll(&context, false);
+        assert!(workspace.is_busy());
+        tx.send(WorkerReply::InstallPrepared(Ok(root
+            .path()
+            .join("handoff.ps1"))))
+            .unwrap();
+        workspace.poll(&context, true);
+
+        assert!(!workspace.is_busy());
+        assert!(workspace.prepared_handoff.is_none());
+        assert!(workspace.status_banner.as_ref().is_some_and(|(ok, _)| !ok));
+    }
+
+    #[test]
+    fn disconnected_update_worker_releases_busy_state() {
+        let root = tempfile::tempdir().unwrap();
+        let mut workspace = EvolutionWorkspace::with_updates_root(root.path().into());
+        let context = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        workspace.rx = Some(rx);
+        workspace.preparing_install = Some(true);
+        drop(tx);
+
+        workspace.poll(&context, true);
+
+        assert!(!workspace.is_busy());
+        assert!(workspace.rx.is_none());
+        assert!(workspace.prepared_handoff.is_none());
     }
 }

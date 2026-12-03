@@ -532,3 +532,7 @@ Evolution verifies the staged package, writes the backup and prepares the
 Windows handoff on a background thread. Before launching the restart it
 rechecks maintenance readiness in the open Evolution workspace. A failed
 worker or navigation away from Evolution cannot trigger a late restart.
+
+The Evolution state tests cover navigating away and returning before
+preparation completes, and a worker disconnect before it reports a result.
+Both use isolated update directories and avoid starting any process.
