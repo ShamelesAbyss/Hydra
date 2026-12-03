@@ -1969,6 +1969,15 @@ impl Cockpit {
         self.send_engine_ipc_command(cmd);
     }
 
+    fn recheck_paper_after_strategy_change(&mut self, previous_digest: &str, now: Instant) {
+        if self.selected_network.is_mainnet()
+            && self.next_paper_preparation_cycle.is_some()
+            && self.treasury.selected_strategy_config_sha3() != previous_digest
+        {
+            self.next_paper_preparation_cycle = Some(now);
+        }
+    }
+
     fn poll_autonomy_jobs(&mut self, frame_start: Instant, ui: &mut egui::Ui) {
         if self.selected_network != self.treasury.active_network() {
             self.switch_network(self.treasury.active_network());
@@ -1994,11 +2003,13 @@ impl Cockpit {
                         if let Some(config) =
                             proposed_config.filter(|_| !self.strategy_scope_in_use())
                         {
+                            let previous_digest = self.treasury.selected_strategy_config_sha3();
                             self.treasury.set_selected_strategy_artifact(
                                 &out.strategy_artifact_path,
                                 *config,
                                 out.recommended_config_sha3.clone(),
                             );
+                            self.recheck_paper_after_strategy_change(&previous_digest, frame_start);
                             self.pilot_approved_scope = None;
                         }
                         self.treasury.invalidate_trusted_cache();
@@ -2017,8 +2028,10 @@ impl Cockpit {
                         config,
                     }) => {
                         if self.selected_network.is_mainnet() && !self.strategy_scope_in_use() {
+                            let previous_digest = self.treasury.selected_strategy_config_sha3();
                             self.treasury
                                 .set_selected_strategy_artifact(&path, *config, digest);
+                            self.recheck_paper_after_strategy_change(&previous_digest, frame_start);
                             self.treasury.invalidate_trusted_cache();
                             self.pilot_approved_scope = None;
                             self.last_research_outcome = None;
