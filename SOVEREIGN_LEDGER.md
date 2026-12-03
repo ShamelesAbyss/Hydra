@@ -444,3 +444,7 @@ The automated proof job acquires the supervised worker's Treasury-scoped
 account lock before connecting and holds it through the residual exposure
 check. The cockpit explains when a supervised worker must finish and shut
 down before proof can use the same wallet.
+
+The cockpit also shows when a Testnet proof is in progress and holds off
+supervised activation on that network until the proof returns its result.
+This avoids starting a worker that would compete for the proof's wallet lock.

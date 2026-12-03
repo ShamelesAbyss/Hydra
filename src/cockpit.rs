@@ -2687,6 +2687,11 @@ impl Cockpit {
                 } else {
                     "AWAKEN LEVIATHAN".into()
                 };
+                let testnet_proof_running =
+                    self.selected_network.is_testnet() && self.auto_testnet_proof_rx.is_some();
+                if testnet_proof_running {
+                    ui.label("Testnet proof owns this wallet until it finishes checking for residual exposure.");
+                }
                 let prepare_research = self.auto_research_rx.is_none()
                     && if self.selected_network.is_testnet() {
                         self.treasury.is_wallet_configured()
@@ -2736,6 +2741,8 @@ impl Cockpit {
                             "Complete the missing strategy, public paper or Testnet evidence listed in Prepare Leviathan.".into()
                         } else if already_active {
                             "A supervised session is active on this network.".into()
+                        } else if testnet_proof_running {
+                            "Wait for the Testnet proof to finish before starting the supervised session.".into()
                         } else if self.pending_auto_activate.is_some() {
                             "Waiting for the supervised worker to connect.".into()
                         } else if let Some(hold) = activation_hold {
@@ -2747,7 +2754,7 @@ impl Cockpit {
                         } else {
                             "Launch WatchdogSupervisor + EngineWorker & authorize autonomous operation".into()
                         };
-                        (!already_active && worker_compatible && worker_recovered && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
+                        (!already_active && !testnet_proof_running && worker_compatible && worker_recovered && self.pending_auto_activate.is_none() && treasury_ok && net_gate_ok && consent_ok, hint)
                     }
                     Err(e) => (false, format!("Invalid limits: {e}")),
                 };
