@@ -365,6 +365,46 @@ enum ResearchAfterDiscovery {
     RecurringPreparation,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ResearchDiscoveryStatus {
+    Waiting,
+    RefreshFailed,
+    Ready { reuse_saved: bool },
+}
+
+impl ResearchAfterDiscovery {
+    fn status(self, verifying: bool, verification_failed: bool) -> ResearchDiscoveryStatus {
+        if verifying {
+            ResearchDiscoveryStatus::Waiting
+        } else if verification_failed {
+            ResearchDiscoveryStatus::RefreshFailed
+        } else {
+            ResearchDiscoveryStatus::Ready {
+                reuse_saved: matches!(self, Self::InitialPreparation),
+            }
+        }
+    }
+}
+
+#[test]
+fn preparation_research_waits_for_successful_market_discovery() {
+    use ResearchAfterDiscovery::{InitialPreparation, RecurringPreparation};
+    use ResearchDiscoveryStatus::{Ready, RefreshFailed, Waiting};
+
+    for preparation in [InitialPreparation, RecurringPreparation] {
+        assert_eq!(preparation.status(true, false), Waiting);
+        assert_eq!(preparation.status(false, true), RefreshFailed);
+    }
+    assert_eq!(
+        InitialPreparation.status(false, false),
+        Ready { reuse_saved: true }
+    );
+    assert_eq!(
+        RecurringPreparation.status(false, false),
+        Ready { reuse_saved: false }
+    );
+}
+
 struct ResearchJob {
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -2244,19 +2284,28 @@ impl Cockpit {
             self.treasury.trigger_active_wallet_discovery(ctx);
             return;
         }
-        if self.research_waiting_for_discovery.is_some() && self.treasury.verifying() {
+        let discovery_status = self.research_waiting_for_discovery.map_or(
+            ResearchDiscoveryStatus::Ready { reuse_saved: false },
+            |waiting| {
+                waiting.status(
+                    self.treasury.verifying(),
+                    self.treasury.verification_error().is_some(),
+                )
+            },
+        );
+        if discovery_status == ResearchDiscoveryStatus::Waiting {
             return;
         }
-        let waiting = self.research_waiting_for_discovery.take();
-        let discovery_failed = waiting.is_some() && self.treasury.verification_error().is_some();
+        self.research_waiting_for_discovery = None;
         self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
-        if !discovery_failed
-            && !self
-                .engine_ipc_state
-                .as_ref()
-                .is_some_and(|state| state.pilot_active)
+        let ResearchDiscoveryStatus::Ready { reuse_saved } = discovery_status else {
+            return;
+        };
+        if !self
+            .engine_ipc_state
+            .as_ref()
+            .is_some_and(|state| state.pilot_active)
         {
-            let reuse_saved = matches!(waiting, Some(ResearchAfterDiscovery::InitialPreparation));
             self.start_autonomous_research(ctx, reuse_saved, scope_in_use);
         }
     }

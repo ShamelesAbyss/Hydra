@@ -793,3 +793,8 @@ If Awaken Leviathan starts wallet verification and research together, the
 first research job now waits for discovery to finish. It can still restore
 a saved qualified Mainnet strategy. The same wait applies to recurring
 research, and a failed wallet refresh defers the job to the next interval.
+
+The research handoff regression checks both initial and recurring
+preparation paths. It covers waiting for verification, deferring after
+failure, and retaining saved-strategy recovery for initial preparation.
+It exercises the scheduling decision without a live wallet.
