@@ -950,12 +950,33 @@ pub fn run_auto_testnet_qualification(
         .await?;
         let venue: Arc<dyn crate::adapters::VenueAdapter> = Arc::new(adapter);
         let constraints = venue.instrument_constraints().await?;
-        let symbol = ["BTC", "ETH", "SOL"]
-            .into_iter()
-            .find(|s| constraints.contains_key(*s))
-            .map(str::to_string)
-            .or_else(|| constraints.keys().next().cloned())
-            .ok_or_else(|| anyhow!("Testnet venue reported no tradable instruments"))?;
+        let budget = rust_decimal::Decimal::try_from(notional_usd)?;
+        let positions = venue.open_positions().await?;
+        let preferred = ["BTC", "ETH", "SOL"];
+        let candidates = preferred.into_iter().chain(
+            constraints.keys().map(String::as_str).filter(|symbol| !preferred.contains(symbol)),
+        );
+        let mut selected = None;
+        for (symbol, constraint) in candidates
+            .filter_map(|symbol| constraints.get(symbol).map(|constraint| (symbol, constraint)))
+            .filter(|(symbol, constraint)| {
+                constraint.min_notional_usd <= budget
+                    && !positions.iter().any(|p| p.symbol.eq_ignore_ascii_case(symbol) && p.size.abs() > 1e-12)
+            })
+            .take(8)
+        {
+            ensure!(!cancel.load(Ordering::SeqCst), "testnet qualification cancelled");
+            if let Ok(snapshot) = venue.snapshot(symbol, 4).await {
+                if crate::testnet_qualify::size_proof_entry(constraint, snapshot.mid, budget).is_ok() {
+                    selected = Some(symbol.to_string());
+                    break;
+                }
+            }
+        }
+        let symbol = selected.ok_or_else(|| anyhow!(
+            "No checked Testnet market had a usable price, a flat position and a precision-valid entry within the ${budget} proof budget."
+        ))?;
+        ensure!(!cancel.load(Ordering::SeqCst), "testnet qualification cancelled");
 
         let params = TestnetScenarioParams {
             account: profile.dedicated_wallet_address,

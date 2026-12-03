@@ -84,6 +84,17 @@ fn proof_budget_preserves_small_caps_and_rejects_invalid_inputs() {
     }
 }
 
+pub(crate) fn size_proof_entry(
+    constraints: &crate::execution_recovery::InstrumentOrderConstraints,
+    mid: f64,
+    budget: Decimal,
+) -> Result<(Decimal, Decimal)> {
+    let limit_px = Decimal::try_from(mid * 1.005).context("invalid Testnet mark")?;
+    constraints
+        .fit_entry_budget(limit_px, budget, budget, Decimal::ONE)
+        .context("No precision-valid entry fits the Testnet proof budget including estimated fees")
+}
+
 pub async fn run_testnet_scenario(
     params: &TestnetScenarioParams,
     venue: Arc<dyn VenueAdapter>,
@@ -140,12 +151,7 @@ pub async fn run_testnet_scenario(
     );
 
     let snap = venue.snapshot(&params.symbol, 4).await?;
-    let px_raw = Decimal::try_from(snap.mid * 1.005).context("invalid mid")?;
-    let (limit_px, order_qty) = c
-        .fit_entry_budget(px_raw, req_ntl, req_ntl, Decimal::ONE)
-        .context(
-            "No precision-valid entry fits the Testnet proof budget including estimated fees",
-        )?;
+    let (limit_px, order_qty) = size_proof_entry(c, snap.mid, req_ntl)?;
 
     let limits = RiskLimits {
         max_total_exposure_ratio: Decimal::new(90, 2),

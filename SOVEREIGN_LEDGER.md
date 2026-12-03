@@ -401,3 +401,10 @@ temporary data directories and leaves the workstation Treasury alone.
 The release candidate includes the post-v2.2.6 cockpit, supervised activation,
 research and Testnet proof fixes. Publication and independent package
 verification are pending.
+
+### Affordable Testnet proof market selection
+
+Autonomous proof now checks marks and venue lot sizes on up to eight flat
+Testnet markets before selecting one. It skips markets whose order minimum
+already exceeds the budget. The actual proof sizes the order again at a new
+mark using the same fee-inclusive precision rules before submission.
