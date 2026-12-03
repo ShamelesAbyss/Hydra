@@ -375,6 +375,45 @@ fn patch_test_profile_dpapi(treas_dir: &std::path::Path) {
 }
 
 #[test]
+fn automated_testnet_proof_refuses_a_wallet_owned_by_the_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let testnet = TreasuryStore::new(tmp.path().join("treasury_testnet"));
+    let mainnet = TreasuryStore::new(tmp.path().join("treasury_mainnet"));
+    let account = derive_address(TESTNET_KEY).unwrap();
+    testnet
+        .save_offering_for_network(
+            TradingNetwork::Testnet,
+            Some(&mainnet),
+            &account,
+            TESTNET_KEY,
+            true,
+            true,
+        )
+        .unwrap();
+    let _worker_ownership =
+        hydra::ownership::AccountOwnership::acquire(&testnet.root().join("ownership"), &account)
+            .unwrap();
+    let work = tmp.path().join("proof");
+    let trust = hydra::trusted_evidence::TrustStore::at_root(tmp.path().join("trust"));
+    let result = hydra::autonomy::run_auto_testnet_qualification(
+        &testnet,
+        &trust,
+        &work,
+        19.88,
+        &AtomicBool::new(false),
+        None,
+    );
+    let error = result.unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("another Hydra controller owns this wallet"));
+    assert!(
+        !work.exists(),
+        "an ownership refusal must precede scenario setup"
+    );
+}
+
+#[test]
 fn dual_network_isolation_and_boundary_proposals_hold() {
     let tmp = tempfile::tempdir().unwrap();
     let tn_store = TreasuryStore::new(tmp.path().join("treasury_testnet"));

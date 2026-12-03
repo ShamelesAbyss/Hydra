@@ -466,3 +466,7 @@ returning it to the cockpit. The UI applies the verified configuration only
 when its originating network is current and the strategy scope is free.
 The worker also verifies saved configurations during restoration. New
 research results invalidate cached evidence and trigger a fresh lookup.
+
+The isolated Testnet regression opens a disposable fixture wallet, holds its
+worker ownership lock, and confirms the automated proof refuses to start
+with a $19.88 budget before it can create scenario files or contact a venue.
