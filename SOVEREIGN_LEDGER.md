@@ -841,3 +841,14 @@ using elapsed time. Opening and resizing no longer run at different
 speeds solely because the display redraws at a different cadence.
 Reduced motion still snaps directly to the target height. The regression
 checks equal travel over one 60 Hz frame or two 120 Hz frames.
+
+### Native Windows frame sample after the pacing fix
+
+Setting HYDRA_LOG_FRAME_SAMPLE records one focused-window sample after
+120 UI update intervals. The summary is written off the UI thread to the
+cockpit startup log. An isolated WGPU Vulkan run on an RTX 4070 Laptop GPU
+at a 60 Hz target recorded 17.09 ms median, 17.51 ms p95, 17.73 ms p99
+and 17.79 ms maximum UI update gaps. Median UI build time was 0.41 ms.
+Elapsed sample throughput was 68.52 updates per second, including short
+wakes. This is a short native cockpit measurement, not displayed-frame
+timing or a capture-under-load benchmark.

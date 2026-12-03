@@ -591,6 +591,7 @@ pub struct Cockpit {
     last_frame: Option<Instant>,
     last_frame_number: Option<u64>,
     frame_stats: crate::leviathan_state::FrameStats,
+    log_frame_sample: bool,
     displayed_frame_summary: Option<crate::leviathan_state::FrameSummary>,
     last_performance_sample: Option<Instant>,
     quality: crate::leviathan_scene::SceneQuality,
@@ -859,6 +860,7 @@ impl Cockpit {
             last_frame: None,
             last_frame_number: None,
             frame_stats: crate::leviathan_state::FrameStats::default(),
+            log_frame_sample: std::env::var_os("HYDRA_LOG_FRAME_SAMPLE").is_some(),
             displayed_frame_summary: None,
             last_performance_sample: None,
             quality: crate::leviathan_scene::SceneQuality::High,
@@ -5458,6 +5460,20 @@ impl eframe::App for Cockpit {
                 // Collect fresh timings at the new quality before making another decision.
                 self.frame_stats.clear();
                 self.displayed_frame_summary = None;
+            }
+        }
+        if self.log_frame_sample && self.frame_stats.len() >= 120 {
+            if let Some(summary) = self.frame_stats.summary() {
+                self.log_frame_sample = false;
+                let renderer = self.renderer.clone();
+                let reduced_motion = self.reduced_motion;
+                let _ = std::thread::Builder::new()
+                    .name("hydra-frame-sample".into())
+                    .spawn(move || {
+                        crate::startup_diagnostics::log_startup(&format!(
+                            "Frame sample: target_hz={effective_fps} reduced_motion={reduced_motion} renderer={renderer} {summary:?}"
+                        ));
+                    });
             }
         }
         let period = cockpit_repaint_period(self.reduced_motion, foreground, effective_fps);
