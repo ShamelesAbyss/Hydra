@@ -663,7 +663,7 @@ async fn end_to_end_supervised_pilot_activation_execution_settlement_cognition_l
         enabled_families: vec![StrategyFamily::AdaptiveEmaAnchor],
         ..Default::default()
     };
-    let (_trust, _treas, account, signer, cfg_path) =
+    let (trust, _treas, account, signer, cfg_path) =
         setup_isolated_trust_and_treasury(tmp.path(), &u_cfg).await;
 
     let work_root = tmp.path().join("worker");
@@ -864,7 +864,37 @@ async fn end_to_end_supervised_pilot_activation_execution_settlement_cognition_l
     .unwrap();
     assert!(st_mid.settled_fills_count >= 1);
 
-    // 4. RevokePilot & confirm wrong ControlledCloseAndShutdown is rejected
+    // Revoked qualifying evidence detaches the session without flattening positions.
+    let binding =
+        hydra::trusted_evidence::DeploymentBinding::current(&u_cfg.config_sha3().unwrap());
+    let readiness = trust.readiness(&binding, Utc::now().timestamp_millis());
+    let evidence_id = readiness.statuses[0].record_id.as_deref().unwrap();
+    trust.revoke(evidence_id).unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let state = EngineIpcClient::send_command(
+            &work_root,
+            "e2e-pilot",
+            EngineIpcClient::next_nonce(),
+            EngineControlCommand::GetState,
+        )
+        .unwrap();
+        if !state.pilot_active
+            && state.recent_decisions.iter().any(|decision| {
+                decision.reason == "Qualification evidence for this session was revoked."
+            })
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "evidence revocation was not applied"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!v_state.lock().unwrap().positions.is_empty());
+
+    // 4. Explicit revoke remains acknowledged, and invalid close confirmation is rejected.
     let rev = EngineIpcClient::send_command(
         &work_root,
         "e2e-pilot",

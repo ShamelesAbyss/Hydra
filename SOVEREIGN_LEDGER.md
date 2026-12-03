@@ -306,3 +306,10 @@ checks both deadlines and the refusal at expiry.
 An expired supervision lease now requires fresh authorization even when the
 session duration has time left. A renewal cannot race the next worker tick
 to revive an expired grant.
+
+Mainnet grants retain the exact trusted record IDs used at issuance. The
+worker checks recorded revocations at tick boundaries, throttled to once
+every two seconds per session, and revokes the matching grant before entry
+planning when a record is revoked or that check fails. Revocation preserves
+protective position management. The offline worker test revokes a bound
+record while a protected fixture position is open.

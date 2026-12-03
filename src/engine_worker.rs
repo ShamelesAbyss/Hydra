@@ -535,9 +535,47 @@ pub async fn run_headless_engine_worker_with_venues(
     let mut research_schedule = ShadowResearchSchedule::default();
     let research_cancel = Arc::new(AtomicBool::new(false));
     let mut research_job: Option<std::thread::JoinHandle<()>> = None;
+    let mut last_qualification_check = None;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
+        }
+        if worker_cfg.pilot_capable && worker_cfg.network.is_mainnet() {
+            if let Some(grant) = authority.pilot.snapshot() {
+                let now = tokio::time::Instant::now();
+                let due = last_qualification_check.as_ref().is_none_or(
+                    |(session, checked_at): &(String, tokio::time::Instant)| {
+                        session != grant.session_id()
+                            || now.duration_since(*checked_at) >= Duration::from_secs(2)
+                    },
+                );
+                if due {
+                    last_qualification_check = Some((grant.session_id().to_owned(), now));
+                    let hold = match trust_store.revoked_ids() {
+                        Ok(revoked)
+                            if grant
+                                .qualification_record_ids()
+                                .iter()
+                                .any(|id| revoked.contains(id)) =>
+                        {
+                            Some("Qualification evidence for this session was revoked.")
+                        }
+                        Err(_) => Some("The worker could not check qualification revocations."),
+                        _ => None,
+                    };
+                    if let Some(reason) = hold {
+                        if authority.pilot.revoke_session(grant.session_id(), reason) {
+                            authority.record_decision(crate::engine_ipc::DecisionExplanation {
+                                timestamp_ms: Utc::now().timestamp_millis(),
+                                symbol: String::new(),
+                                strategy: grant.limits().qualified_strategy_id.clone(),
+                                outcome: "Session revoked".into(),
+                                reason: reason.into(),
+                            });
+                        }
+                    }
+                }
+            }
         }
         tick = tick.saturating_add(1);
         let _ = engine.step_once(tick).await;

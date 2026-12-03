@@ -744,6 +744,8 @@ pub struct MonitoredPilotGrant {
     supervision_expires_at_ms: i64,
     last_renewed_at_ms: i64,
     evidence_digest: String,
+    #[serde(skip)]
+    qualification_record_ids: Vec<String>,
 }
 
 impl MonitoredPilotGrant {
@@ -801,6 +803,10 @@ impl MonitoredPilotGrant {
 
     pub fn evidence_digest(&self) -> &str {
         &self.evidence_digest
+    }
+
+    pub(crate) fn qualification_record_ids(&self) -> &[String] {
+        &self.qualification_record_ids
     }
 
     pub fn session_expired(&self, now_ms: i64) -> bool {
@@ -1053,6 +1059,7 @@ pub fn authorize_monitored_pilot_session(
         supervision_expires_at_ms: now_ms.saturating_add(lease_ms.min(session_ms)),
         last_renewed_at_ms: now_ms,
         evidence_digest,
+        qualification_record_ids: Vec::new(),
     })
 }
 
@@ -1172,6 +1179,7 @@ pub fn authorize_autonomous_testnet_session(
         supervision_expires_at_ms: req.now_ms.saturating_add(lease_ms.min(session_ms)),
         last_renewed_at_ms: req.now_ms,
         evidence_digest: "testnet_sandbox_functional_autonomous".into(),
+        qualification_record_ids: Vec::new(),
     })
 }
 
@@ -1293,6 +1301,11 @@ pub fn authorize_restricted_mainnet_pilot(
             .min(session_expires_at_ms),
         last_renewed_at_ms: req.now_ms,
         evidence_digest: hex::encode(hasher.finalize()),
+        qualification_record_ids: readiness
+            .statuses
+            .into_iter()
+            .filter_map(|status| status.record_id)
+            .collect(),
     })
 }
 
@@ -1341,6 +1354,21 @@ impl PilotAuthorityCell {
         let mut g = self.inner.lock().unwrap();
         if g.grant.take().is_some() || g.revoked_reason.is_none() {
             g.revoked_reason = Some(reason.to_string());
+        }
+    }
+
+    pub(crate) fn revoke_session(&self, session_id: &str, reason: &str) -> bool {
+        let mut state = self.inner.lock().unwrap();
+        if state
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.session_id() == session_id)
+        {
+            state.grant = None;
+            state.revoked_reason = Some(reason.into());
+            true
+        } else {
+            false
         }
     }
 

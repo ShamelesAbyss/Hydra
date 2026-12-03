@@ -24,10 +24,12 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Sha3_256};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const TRUSTED_EVIDENCE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_CLOCK_SKEW_MS: i64 = 60_000;
+const MAX_REVOCATION_BYTES: usize = 1024 * 1024;
 
 /// Exact executable build identity: `<cargo version>+<git commit>[-dirty]`.
 pub fn build_identity() -> String {
@@ -271,10 +273,22 @@ impl TrustStore {
 
     pub fn revoked_ids(&self) -> Result<std::collections::BTreeSet<String>> {
         let p = self.revocation_path();
-        if !p.is_file() {
-            return Ok(Default::default());
-        }
-        Ok(serde_json::from_slice(&std::fs::read(&p)?)?)
+        let file = match std::fs::File::open(&p) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Default::default())
+            }
+            Err(error) => return Err(error).context("open qualification revocation list"),
+        };
+        let mut bytes = Vec::new();
+        file.take((MAX_REVOCATION_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .context("read qualification revocation list")?;
+        ensure!(
+            bytes.len() <= MAX_REVOCATION_BYTES,
+            "qualification revocation list exceeds size limit"
+        );
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     /// Owner revocation, independent of any self-declared record field.
@@ -282,10 +296,12 @@ impl TrustStore {
         Self::ensure_dir(&self.root)?;
         let mut ids = self.revoked_ids()?;
         ids.insert(record_id.to_string());
-        crate::treasury::write_atomic_restricted(
-            &self.revocation_path(),
-            &serde_json::to_vec_pretty(&ids)?,
-        )
+        let bytes = serde_json::to_vec_pretty(&ids)?;
+        ensure!(
+            bytes.len() <= MAX_REVOCATION_BYTES,
+            "qualification revocation list exceeds size limit"
+        );
+        crate::treasury::write_atomic_restricted(&self.revocation_path(), &bytes)
     }
 
     /// Crate-private producer boundary: only in-process Hydra producers that computed the
