@@ -501,3 +501,10 @@ another trade. Partial fills of one entry order retain their shared risk
 binding. Incomplete or mixed entry attribution leaves the trade out of
 learning while settlement still records its realized PnL. Previously
 persisted round-trip bindings remain readable.
+
+### Post-release Windows regression
+
+The isolated Windows desktop all-targets run passed 586 tests on
+`8a29b8d`. This covers the post-release research worker, Testnet proof wallet
+lock, frame timing diagnostics and settlement-specific COGNITION risk.
+The run used temporary profiles and offline fixtures.
