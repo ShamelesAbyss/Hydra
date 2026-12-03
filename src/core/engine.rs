@@ -1727,11 +1727,6 @@ impl Engine {
                 }
             }
         }
-        let dominant_regime = regimes
-            .values()
-            .next()
-            .map(|r| format!("{r:?}"))
-            .unwrap_or_else(|| "Unknown".into());
         let ensemble: Option<EnsembleRanking> = if self.learning_samples.is_empty() {
             None
         } else {
@@ -1811,23 +1806,35 @@ impl Engine {
                 true
             }
         });
-        let top_strategy = plan_out
-            .report
-            .selected
-            .first()
-            .map(|c| c.signal.strategy.clone())
+        let leading_candidate = plan_out.report.selected.first();
+        let top_strategy = leading_candidate
+            .map(|candidate| candidate.signal.strategy.clone())
             .or_else(|| {
-                ensemble.as_ref().and_then(|e| {
-                    e.entries
-                        .iter()
-                        .filter(|s| s.weight > 0.0 && !s.deteriorated)
-                        .max_by(|a, b| a.weight.total_cmp(&b.weight))
-                        .map(|s| s.strategy.clone())
+                planning_grant.as_ref().and_then(|grant| {
+                    let strategy = &grant.limits().qualified_strategy_id;
+                    (!self.disabled_strategies.contains(strategy)).then(|| strategy.clone())
                 })
             })
             .unwrap_or_else(|| "capital_preservation".into());
+        let displayed_regime = leading_candidate
+            .and_then(|candidate| input.regimes.get(&candidate.signal.symbol))
+            .map_or_else(
+                || {
+                    crate::cognition_shadow::summarize_market_regimes(
+                        input.regimes.iter().filter_map(|(symbol, regime)| {
+                            planning_grant
+                                .as_ref()
+                                .is_none_or(|grant| {
+                                    grant.limits().allowed_instruments.contains(symbol)
+                                })
+                                .then_some(*regime)
+                        }),
+                    )
+                },
+                |regime| regime.label(),
+            );
         self.control_authority
-            .set_active_strategy_and_regime(top_strategy, dominant_regime);
+            .set_active_strategy_and_regime(top_strategy, displayed_regime);
         Ok(plan_out)
     }
 

@@ -448,3 +448,13 @@ down before proof can use the same wallet.
 The cockpit also shows when a Testnet proof is in progress and holds off
 supervised activation on that network until the proof returns its result.
 This avoids starting a worker that would compete for the proof's wallet lock.
+
+### Scope-aware strategy and regime display
+
+The cockpit reports the regime of the leading planned candidate. With no
+candidate, it summarizes the eligible markets and distinguishes tied or
+missing observations. An active grant displays its approved strategy while
+waiting for a setup. A shadow-ranked or disabled strategy cannot appear as
+the active strategy simply because the current cycle found no candidate.
+This change affects reporting and leaves strategy selection and risk gates
+in the existing engine path.

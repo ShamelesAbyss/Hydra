@@ -590,6 +590,51 @@ impl InferredRegime {
     }
 }
 
+pub(crate) fn summarize_market_regimes(
+    regimes: impl IntoIterator<Item = InferredRegime>,
+) -> &'static str {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut insufficient = false;
+    for regime in regimes {
+        if regime == InferredRegime::InsufficientHistory {
+            insufficient = true;
+        } else {
+            *counts.entry(regime.label()).or_insert(0usize) += 1;
+        }
+    }
+    let Some(maximum) = counts.values().copied().max() else {
+        return if insufficient {
+            InferredRegime::InsufficientHistory.label()
+        } else {
+            "UNKNOWN"
+        };
+    };
+    let mut leaders = counts.into_iter().filter(|(_, count)| *count == maximum);
+    match (leaders.next(), leaders.next()) {
+        (Some((label, _)), None) => label,
+        _ => "MIXED",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn market_regime_summary_reports_disagreement_and_missing_history() {
+    use InferredRegime::*;
+    assert_eq!(summarize_market_regimes([]), "UNKNOWN");
+    assert_eq!(
+        summarize_market_regimes([InsufficientHistory]),
+        "INSUFFICIENT_HISTORY"
+    );
+    assert_eq!(
+        summarize_market_regimes([TrendingUp, TrendingDown]),
+        "MIXED"
+    );
+    assert_eq!(
+        summarize_market_regimes([TrendingDown, TrendingUp, TrendingUp, InsufficientHistory]),
+        TrendingUp.label()
+    );
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegimeInferenceConfig {
