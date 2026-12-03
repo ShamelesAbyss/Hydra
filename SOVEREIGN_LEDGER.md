@@ -594,3 +594,12 @@ published SHA-256 checksums and Evolution manifest for the standalone,
 portable Windows package, Linux package and source ZIP. The verified
 Windows executable reported version 2.2.8. The installed cockpit was not
 opened during verification.
+
+### Published update discovery and staging
+
+Evolution's normal release discovery selected v2.2.8 from a v2.2.7 baseline.
+It staged the official Windows standalone in a temporary update directory,
+matched the independently verified SHA-256, and classified it as eligible
+for the owner-approved checksum-only fallback. Signed automatic installation
+remained unavailable. The verification did not apply the update or open the
+cockpit.
