@@ -778,3 +778,11 @@ comparison uses the last applied session limits to preserve owner edits.
 An approved, starting or loaded session is excluded from automatic draft
 replacement. The explicit suggestion control can still request a new
 draft. The cockpit evaluates new proposals on discovery completion.
+
+### Discovery handoff to recurring research
+
+For a dormant wallet whose session is still being prepared, the scheduled
+research check waits for the wallet and market refresh. The cockpit applies
+the new discovery result to the draft before research takes its market
+list. A failed discovery defers that research check to the next interval.
+Public-paper readiness keeps its independent schedule.
