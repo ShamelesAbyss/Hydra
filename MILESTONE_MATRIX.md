@@ -1,6 +1,6 @@
 # Project Leviathan milestone completion matrix
 
-The v2.2.8 candidate advances cockpit responsiveness, update recovery,
+The published v2.2.8 release advances cockpit responsiveness, update recovery,
 settlement-based COGNITION learning and wallet-exclusive Testnet proof.
 Funded activation, Testnet exchange evidence and native frame measurements
 remain open.

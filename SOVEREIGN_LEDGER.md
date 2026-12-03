@@ -586,3 +586,11 @@ entry and close quantities. TrustStore requires all three to match, along
 with successful execution and protective-stop replacement. The offline
 fixture exercises mismatched quantities and an unsuccessful stop replacement
 even when the other flags claim success.
+
+### v2.2.8 public package verification
+
+All five jobs passed for v2.2.8. Independent downloads matched the
+published SHA-256 checksums and Evolution manifest for the standalone,
+portable Windows package, Linux package and source ZIP. The verified
+Windows executable reported version 2.2.8. The installed cockpit was not
+opened during verification.
