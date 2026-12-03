@@ -681,3 +681,12 @@ WGPU requested and reduced motion enabled, Windows reported a responsive
 HYDRA — PROJECT LEVIATHAN window. The smoke test closed its own process
 after observing startup. Interactive controls and frame pacing under load
 were outside this check.
+
+### Background cockpit rendering budget
+
+The native cockpit schedules periodic animated redraws at a 15 Hz target while
+unfocused or minimized. Input and completed worker results can still request an
+immediate repaint. Focus changes clear the foreground timing sample window so
+background cadence does not drive adaptive graphics quality. Foreground cadence
+targets and the reduced-motion setting retain their existing behavior.
+Comparative Windows frame timings during capture remain pending.

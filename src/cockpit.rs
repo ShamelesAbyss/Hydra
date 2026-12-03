@@ -454,8 +454,33 @@ fn cockpit_waits_for_worker_recovery_and_protection() {
     assert!(worker_activation_hold(&state, 1_000).is_some());
 }
 
+fn cockpit_repaint_period(reduced_motion: bool, foreground: bool, target_fps: u32) -> Duration {
+    if reduced_motion {
+        return Duration::from_secs(1);
+    }
+    let target_fps = if foreground { target_fps } else { 15 };
+    Duration::from_secs_f64(1.0 / f64::from(target_fps))
+}
+
+#[test]
+fn cockpit_repaint_budget_keeps_background_work_off_the_foreground_cadence() {
+    assert_eq!(
+        cockpit_repaint_period(false, true, 60),
+        Duration::from_secs_f64(1.0 / 60.0)
+    );
+    assert_eq!(
+        cockpit_repaint_period(false, false, 144),
+        Duration::from_secs_f64(1.0 / 15.0)
+    );
+    assert_eq!(
+        cockpit_repaint_period(true, false, 144),
+        Duration::from_secs(1)
+    );
+}
+
 pub struct Cockpit {
     started: Instant,
+    foreground: bool,
     last_frame: Option<Instant>,
     last_frame_number: Option<u64>,
     frame_stats: crate::leviathan_state::FrameStats,
@@ -721,6 +746,7 @@ impl Cockpit {
         research.set_db_path(path.clone());
         let mut app = Self {
             started: Instant::now(),
+            foreground: false,
             last_frame: None,
             last_frame_number: None,
             frame_stats: crate::leviathan_state::FrameStats::default(),
@@ -4643,7 +4669,15 @@ impl eframe::App for Cockpit {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         let frame_number = ui.ctx().cumulative_frame_nr();
-        let new_frame = self.last_frame_number != Some(frame_number);
+        let foreground =
+            ui.input(|input| input.focused && input.viewport().minimized != Some(true));
+        if self.foreground != foreground {
+            self.foreground = foreground;
+            self.last_frame = None;
+            self.frame_stats.clear();
+            self.displayed_frame_summary = None;
+        }
+        let new_frame = foreground && self.last_frame_number != Some(frame_number);
         let cadence = if new_frame {
             self.last_frame_number = Some(frame_number);
             self.last_frame
@@ -5213,13 +5247,13 @@ impl eframe::App for Cockpit {
                 self.displayed_frame_summary = None;
             }
         }
-        let period = if self.reduced_motion {
-            Duration::from_secs(1)
-        } else {
-            Duration::from_secs_f64(1.0 / effective_fps as f64)
-        };
-        ui.ctx()
-            .request_repaint_after(period.saturating_sub(frame_start.elapsed()));
+        let period = cockpit_repaint_period(self.reduced_motion, foreground, effective_fps);
+        let mut delay = period.saturating_sub(frame_start.elapsed());
+        if !foreground && !self.reduced_motion {
+            // egui's prediction can pull a background repaint forward by one frame.
+            delay += ui.input(|input| Duration::from_secs_f32(input.predicted_dt));
+        }
+        ui.ctx().request_repaint_after(delay);
     }
 }
 pub fn run(path: PathBuf) -> eframe::Result {
