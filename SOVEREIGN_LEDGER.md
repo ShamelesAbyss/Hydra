@@ -754,3 +754,10 @@ the lowest estimated cost after lot rounding and entry fees. When ranked
 lot or price data is unavailable, it directs the owner to refresh market
 discovery. The $19.88 regression covers both cases alongside the existing
 fee-inclusive ETH sizing check. These are controlled market fixtures.
+
+### Small-wallet holds in the activation panel
+
+The preparation panel now keeps the most recent Treasury proposal hold
+next to the wallet collateral and market count. Research completion and
+engine status messages no longer displace this explanation. A successful
+proposal or network change clears the stored hold.

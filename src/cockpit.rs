@@ -393,7 +393,7 @@ struct BoundaryProposal {
     wallet: String,
     capital: rust_decimal::Decimal,
     discovery_at: String,
-    applied: bool,
+    hold: Option<String>,
 }
 
 const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -1677,7 +1677,8 @@ impl Cockpit {
                 .is_some_and(|previous| {
                     previous.wallet == profile.dedicated_wallet_address
                         && previous.capital == available_capital
-                        && (previous.applied || previous.discovery_at == verification.verified_at)
+                        && (previous.hold.is_none()
+                            || previous.discovery_at == verification.verified_at)
                 })
         {
             return;
@@ -1687,14 +1688,13 @@ impl Cockpit {
             wallet: profile.dedicated_wallet_address.clone(),
             capital: available_capital,
             discovery_at: verification.verified_at.clone(),
-            applied: proposal.is_ok(),
+            hold: proposal.as_ref().err().map(ToString::to_string),
         });
         self.pilot_approved_scope = None;
         let proposal = match proposal {
             Ok(proposal) => proposal,
-            Err(error) => {
+            Err(_) => {
                 self.pilot_symbols_csv.clear();
-                self.engine_ipc_notice = Some(error.to_string());
                 return;
             }
         };
@@ -2701,7 +2701,10 @@ impl Cockpit {
                     self.treasury.discovered_instrument_count(),
                 ));
                 if self.pilot_symbols_csv.trim().is_empty() {
-                    ui.colored_label(AMBER, "Hydra found no market that fits the suggested order limit and its market-quality checks.");
+                    let hold = self.boundaries_proposed_for_wallet.as_ref()
+                        .and_then(|proposal| proposal.hold.as_deref())
+                        .unwrap_or("No markets are selected for the proposed session.");
+                    ui.colored_label(AMBER, hold);
                 }
                 if let Some(strategy_size) = self.treasury.selected_strategy_config()
                     .entry_notional_for_equity(wallet.account_equity_usd)
