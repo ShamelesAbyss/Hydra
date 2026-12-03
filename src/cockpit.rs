@@ -2188,7 +2188,11 @@ impl Cockpit {
                 .as_ref()
                 .is_some_and(|state| state.pilot_active)
             {
-                self.start_autonomous_research(ctx, false, self.strategy_scope_in_use());
+                let scope_in_use = self.strategy_scope_in_use();
+                if !scope_in_use && self.treasury.is_wallet_configured() {
+                    self.treasury.trigger_active_wallet_discovery(ctx);
+                }
+                self.start_autonomous_research(ctx, false, scope_in_use);
             }
         }
 

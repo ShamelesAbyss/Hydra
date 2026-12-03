@@ -761,3 +761,11 @@ The preparation panel now keeps the most recent Treasury proposal hold
 next to the wallet collateral and market count. Research completion and
 engine status messages no longer displace this explanation. A successful
 proposal or network change clears the stored hold.
+
+### Wallet and market discovery during preparation
+
+Recurring cockpit preparation now also refreshes wallet collateral and
+ranked market observations on the selected network. The refresh uses the
+existing read-only discovery worker and runs only when no session scope
+is approved, starting or loaded into a supervised worker. A failed market
+proposal can then be reconsidered against the new discovery snapshot.
