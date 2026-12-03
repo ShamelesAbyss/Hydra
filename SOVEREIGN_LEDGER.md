@@ -392,3 +392,12 @@ clears the cockpit busy state and reports the failure. An interrupted proof
 prompts the owner to inspect Testnet positions and protective orders before
 retrying. Completion invalidates cached evidence so Treasury can recheck it,
 while Testnet-specific notices stay in the Testnet cockpit.
+
+### v2.2.7 release preparation
+
+The Windows desktop all-targets suite passed 583 tests in an isolated
+profile. The empty-Treasury adversarial test runs in a child process with
+temporary data directories and leaves the workstation Treasury alone.
+The release candidate includes the post-v2.2.6 cockpit, supervised activation,
+research and Testnet proof fixes. Publication and independent package
+verification are pending.

@@ -1,8 +1,14 @@
 # Release verification
 
-The v2.2.6 candidate includes the tested offline grant sizing, recovery,
-Watchdog and research scheduler changes from main. Tagged release
-verification and checks of the public packages are pending.
+The v2.2.7 candidate adds offline regression coverage for frame cadence,
+nearby render target reuse and Testnet proof budget validation. The isolated
+Windows desktop all-targets run passed 583 tests. Tagged
+release verification and independent package checks are pending.
+
+The v2.2.6 release passed all five tagged jobs. Independent downloads of the
+Windows standalone, Windows portable package, Linux package and source ZIP
+matched the checksums and Evolution manifest. The downloaded standalone
+reported version 2.2.6.
 
 The v2.2.5 development checks use isolated Windows profiles, loopback
 transports and the offline $19.88 wallet fixture. The fee-inclusive sizing

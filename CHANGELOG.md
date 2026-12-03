@@ -1,3 +1,10 @@
+## 2.2.7 — Cockpit and Qualification
+
+- Reduced WGPU render target churn and batched diagnostic submissions.
+- Isolated candidate selection from independent holdout qualification.
+- Bound research results and supervision changes to their initiating scope.
+- Integrated Testnet research preparation and budget-aware functional proof.
+
 ## 2.2.6 — Supervised Operations
 
 - Moved active-session shadow research into the supervised worker.

@@ -125,8 +125,34 @@ fn gate_blocks_every_channel_even_if_all_caller_flags_are_set() {
         .any(|c| c.state == GateState::PendingCertification));
 }
 
+#[test]
+fn live_adapter_constructor_and_engine_and_execution_all_refuse_without_network() {
+    let profile = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "empty_treasury_child", "--nocapture"])
+        .env("LOCALAPPDATA", profile.path())
+        .env("XDG_DATA_HOME", profile.path())
+        .env("HOME", profile.path())
+        .env("HYDRA_TEST_EMPTY_TREASURY", profile.path())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}
+{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 #[tokio::test]
-async fn live_adapter_constructor_and_engine_and_execution_all_refuse_without_network() {
+async fn empty_treasury_child() {
+    let Some(profile) = std::env::var_os("HYDRA_TEST_EMPTY_TREASURY") else {
+        return;
+    };
+    assert_eq!(std::env::var_os("LOCALAPPDATA").as_ref(), Some(&profile));
+    assert_eq!(std::env::var_os("HOME").as_ref(), Some(&profile));
+    assert_eq!(std::env::var_os("XDG_DATA_HOME").as_ref(), Some(&profile));
     let mut cfg = AppConfig::load("config/strategies.toml", None).unwrap();
     cfg.live_trading = true;
     // Unattended AWAKENED remains unconditionally blocked by PendingCertification,

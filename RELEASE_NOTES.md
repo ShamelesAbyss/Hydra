@@ -1,4 +1,26 @@
-# v2.2.6 | SUPERVISED OPERATIONS
+# v2.2.7 | COCKPIT AND QUALIFICATION
+
+- The cockpit adapts scene detail to the current frame cap. WGPU timing
+  diagnostics share the normal frame submission, and small canvas resizes
+  reuse offscreen render targets within 32-pixel size buckets.
+- Autonomous research selects one strategy family using development data
+  before evaluating its independent holdout. A trusted record is required
+  for a qualified status. Network switches discard previous research results,
+  and configuration digests are checked before a result can be applied.
+- Awaken Leviathan can start Testnet strategy research from the main
+  preparation flow. Wallet refreshes preserve approved boundaries when
+  available capital is unchanged. Queued activation rechecks Treasury
+  readiness before dispatch.
+- The worker applies supervision renewals to the intended session and
+  checks for revocation of that session's qualification evidence.
+- Testnet proof honors the entered budget, including estimated fees, and
+  reports interrupted runs in the cockpit.
+
+Funded Windows activation, exchange-backed Testnet execution and unattended
+Mainnet certification remain unverified. Comparative frame pacing under
+native Windows GPU load remains unmeasured.
+
+## v2.2.6 | SUPERVISED OPERATIONS
 
 - The supervised worker schedules shadow research during an active grant,
   independently of the cockpit. Grant replacement, revoked supervision, and

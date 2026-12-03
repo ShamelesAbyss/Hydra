@@ -1,6 +1,13 @@
 # Project Leviathan milestone completion matrix
 
-The v2.2.6 candidate adds supervised shadow research, safer grant dispatch,
+The v2.2.7 candidate integrates Testnet strategy research into preparation,
+checks each proof order against its entered budget, separates strategy
+selection from holdout qualification and reduces WGPU rendering overhead.
+Funded Windows activation requires owner-approved account operation.
+Exchange-backed Testnet evidence requires an authorized disposable Testnet
+wallet. Native comparative frame pacing remains a verification objective.
+
+The published v2.2.6 release adds supervised shadow research, safer grant dispatch,
 wallet-aware FANG arbitration and cockpit frame-time improvements. Full
 credentialed Windows activation, exchange-backed Testnet lifecycle evidence
 and comparative native render measurements remain open.

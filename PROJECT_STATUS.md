@@ -1,8 +1,8 @@
 # HYDRA — Project Leviathan engineering handoff
 
-The v2.2.6 candidate combines worker-owned research, grant-scoped planning,
-activation checks and cockpit performance changes. The latest verified
-public release is v2.2.5.
+The v2.2.7 candidate advances cockpit frame pacing, Testnet preparation,
+supervision and research qualification. The latest verified public release
+is v2.2.6. Funded activation and live Testnet evidence remain open.
 
 The published v2.2.5 release integrates Awaken, recurring cockpit research, wallet-aware
 market selection, and fee-inclusive entry sizing. Existing approval, settlement,
