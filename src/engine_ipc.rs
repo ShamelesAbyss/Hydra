@@ -203,8 +203,9 @@ pub struct EngineAuthoritativeState {
     pub protective_stops_verified: bool,
     pub shutdown_requested: bool,
     pub controlled_close_requested: bool,
-    pub last_supervision_renewed_ms: i64,
     pub active_pilot_session_id: Option<String>,
+    /// Timestamp of the latest renewal accepted by the grant authority.
+    pub last_supervision_renewed_ms: i64,
     pub engine_ticks: u64,
     pub last_tick_ms: i64,
     pub entry_block_reason: String,
@@ -245,8 +246,8 @@ impl EngineAuthoritativeState {
             protective_stops_verified: true,
             shutdown_requested: false,
             controlled_close_requested: false,
-            last_supervision_renewed_ms: 0,
             active_pilot_session_id: None,
+            last_supervision_renewed_ms: 0,
             engine_ticks: 0,
             last_tick_ms: 0,
             entry_block_reason: String::new(),
@@ -1030,8 +1031,11 @@ pub fn handle_authenticated_request(
                     state,
                 )
             } else {
-                state.last_supervision_renewed_ms = now_ms;
-                mk_resp(true, "Operator supervision lease renewed".into(), state)
+                mk_resp(
+                    true,
+                    "Supervision renewal request matches the active session".into(),
+                    state,
+                )
             }
         }
         EngineControlCommand::GracefulShutdown => {
@@ -1437,6 +1441,7 @@ impl EngineIpcServer {
                                                         EngineControlCommand::RenewPilotSupervision { session_id } if r.ok => {
                                                             match auth_c.pilot.renew(session_id, now_ms) {
                                                                 Ok(exp) => {
+                                                                    st.last_supervision_renewed_ms = now_ms;
                                                                     st.pilot_lease_remaining_secs = Some(exp.saturating_sub(now_ms).max(0) / 1_000);
                                                                     r.pilot_lease_remaining_secs = st.pilot_lease_remaining_secs;
                                                                     r.message = format!(

@@ -552,8 +552,22 @@ async fn monitored_pilot_engine_enforces_instruments_ceilings_supervision_lease_
     .unwrap();
     engine.attach_monitored_pilot_at(grant, t0).unwrap();
 
+    // A retained renewal timestamp is telemetry. A tick must never use it
+    // to extend the grant, including if that timestamp came from a prior session.
+    let original_expiry = engine.active_pilot().unwrap().supervision_expires_at_ms();
+    engine
+        .control_authority()
+        .state
+        .lock()
+        .unwrap()
+        .last_supervision_renewed_ms = t0 + 500;
+
     // Tick 1 at t0: BTC permitted & fills with native stop; ETH disallowed by pilot limits and rejected!
     let s1 = engine.step_once_at(1, t0 + 1_000).await.unwrap();
+    assert_eq!(
+        engine.active_pilot().unwrap().supervision_expires_at_ms(),
+        original_expiry
+    );
     assert_eq!(s1.accepted_entries, 1);
     assert!(s1.risk_rejected >= 1);
     {

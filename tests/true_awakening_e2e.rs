@@ -807,6 +807,17 @@ async fn end_to_end_supervised_pilot_activation_execution_settlement_cognition_l
     }
 
     // Renew supervision lease & confirm live telemetry updated
+    let wrong_session = EngineIpcClient::send_command(
+        &work_root,
+        "e2e-pilot",
+        EngineIpcClient::next_nonce(),
+        EngineControlCommand::RenewPilotSupervision {
+            session_id: "unrelated-session".into(),
+        },
+    )
+    .unwrap();
+    assert!(!wrong_session.ok);
+    assert!(wrong_session.message.contains("session_id mismatch"));
     let ren = EngineIpcClient::send_command(
         &work_root,
         "e2e-pilot",
@@ -817,6 +828,7 @@ async fn end_to_end_supervised_pilot_activation_execution_settlement_cognition_l
     )
     .unwrap();
     assert!(ren.ok, "renew failed: {}", ren.message);
+    assert_eq!(ren.active_pilot_session_id.as_deref(), Some(sid.as_str()));
 
     // Push an unattributed manual fill to verify COGNITION excludes unattributed while attributing known trade
     {

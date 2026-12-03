@@ -143,7 +143,6 @@ pub struct Engine {
     high_water_equity_usd: Decimal,
     cash_flow_baseline_usd: Decimal,
     aegis_breaker_reason: Option<String>,
-    last_ipc_supervision_ms: i64,
     ws_order_evidence: Vec<ExchangeOrderSnapshot>,
     learning_samples: Vec<ShadowSample>,
     ipc_server: Option<EngineIpcServer>,
@@ -649,7 +648,6 @@ impl Engine {
             high_water_equity_usd: persisted_hwm,
             cash_flow_baseline_usd,
             aegis_breaker_reason: persisted_breaker,
-            last_ipc_supervision_ms: 0,
             ws_order_evidence: Vec::new(),
             learning_samples,
             ipc_server: None,
@@ -1904,17 +1902,6 @@ impl Engine {
                     .lock()
                     .unwrap()
                     .supervisor_alive = true;
-            }
-        }
-        if ipc_snap.last_supervision_renewed_ms > self.last_ipc_supervision_ms
-            && !ipc_snap.emergency_suspended
-        {
-            self.last_ipc_supervision_ms = ipc_snap.last_supervision_renewed_ms;
-            if let Some(sid) = self.control_authority.pilot.active_session_id() {
-                let _ = self
-                    .control_authority
-                    .pilot
-                    .renew(&sid, now_ms.max(ipc_snap.last_supervision_renewed_ms));
             }
         }
         if !ipc_snap.breaker_latched && self.aegis_breaker_reason.is_some() {

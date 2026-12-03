@@ -292,3 +292,8 @@ expired tick timestamps.
 The v2.2.6 candidate packages the verified main changes since v2.2.5.
 Its release notes distinguish offline lifecycle coverage from exchange proof
 and record the limits of the current Windows performance measurements.
+
+After the v2.2.6 tag, supervision renewal was reduced to one authenticated
+mutation for the requested grant. The engine no longer replays a renewal
+timestamp on its next tick, where it could extend a later session. The
+controlled-transport fixture also checks refusal of an unrelated session ID.
