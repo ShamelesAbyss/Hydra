@@ -565,3 +565,11 @@ once every two seconds while open. It forces a fresh check before handing
 off an update and blocks the handoff if an engine descriptor is present or
 its state cannot be read. The regression verifies both the cached and
 forced probe paths.
+
+### Testnet close requires independent fill read-back
+
+Functional proof now checks the exact close quantity against exchange
+fill records after protective-order cleanup and the zero-position check.
+The close receipt alone cannot mark the proof verified. Matching uses the
+venue order ID when available, and duplicate, wrong-side and unrelated
+fills do not contribute to the confirmed quantity.

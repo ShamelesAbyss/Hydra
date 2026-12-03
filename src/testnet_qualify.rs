@@ -22,7 +22,7 @@ use chrono::Utc;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -93,6 +93,86 @@ pub(crate) fn size_proof_entry(
     constraints
         .fit_entry_budget(limit_px, budget, budget, Decimal::ONE)
         .context("No precision-valid entry fits the Testnet proof budget including estimated fees")
+}
+
+fn confirmed_close_quantity(
+    fills: &[crate::ledger::ExchangeFill],
+    intent: &OrderIntent,
+    receipt: &crate::core::OrderResult,
+) -> Decimal {
+    let order_id = receipt
+        .venue_order_id
+        .as_deref()
+        .and_then(|id| id.parse::<u64>().ok());
+    let mut seen = BTreeSet::new();
+    fills
+        .iter()
+        .filter(|fill| {
+            fill.symbol.eq_ignore_ascii_case(&intent.symbol)
+                && fill.side == crate::ledger::FillSide::Sell
+                && fill.timestamp_ms >= intent.created_at.timestamp_millis().saturating_sub(10_000)
+                && fill.quantity > Decimal::ZERO
+                && order_id.map_or_else(
+                    || fill.client_order_id.as_deref() == Some(intent.id.as_str()),
+                    |id| fill.order_id == id,
+                )
+                && seen.insert(fill.fill_id.as_str())
+        })
+        .map(|fill| fill.quantity)
+        .sum()
+}
+
+#[cfg(test)]
+#[test]
+fn close_evidence_ignores_duplicate_and_unrelated_fills() {
+    use crate::ledger::{ExchangeFill, FillSide, PnlConvention};
+    let intent = OrderIntent {
+        id: "proof-close".into(),
+        venue: "hyperliquid".into(),
+        symbol: "BTC".into(),
+        side: Side::Short,
+        size: 1.0,
+        limit_price: None,
+        reduce_only: true,
+        stop_price: None,
+        take_profit: None,
+        source_signal: None,
+        created_at: Utc::now(),
+    };
+    let receipt = crate::core::OrderResult {
+        intent_id: intent.id.clone(),
+        accepted: true,
+        venue_order_id: Some("7".into()),
+        filled_size: 1.0,
+        avg_fill_price: Some(60_000.0),
+        message: String::new(),
+    };
+    let fill = ExchangeFill {
+        fill_id: "partial".into(),
+        order_id: 7,
+        client_order_id: None,
+        symbol: intent.symbol.clone(),
+        side: FillSide::Sell,
+        quantity: Decimal::new(5, 1),
+        price: Decimal::from(60_000),
+        closed_pnl_usdc: None,
+        pnl_convention: PnlConvention::BeforeFees,
+        fee: None,
+        timestamp_ms: intent.created_at.timestamp_millis(),
+    };
+    let wrong_order = ExchangeFill {
+        order_id: 8,
+        ..fill.clone()
+    };
+    let wrong_side = ExchangeFill {
+        side: FillSide::Buy,
+        ..fill.clone()
+    };
+    let fills = [wrong_order, wrong_side, fill.clone(), fill.clone()];
+    assert_eq!(
+        confirmed_close_quantity(&fills, &intent, &receipt),
+        fill.quantity
+    );
 }
 
 pub async fn run_testnet_scenario(
@@ -342,7 +422,6 @@ pub async fn run_testnet_scenario(
             "Testnet reduce-only close failed: {}",
             close_res.message
         );
-        report.close_verified = true;
 
         // Cancel remaining test protective stops (stop_2 and/or any replacement placed during restart recovery).
         let active_stops = venue.list_protective_stops().await?;
@@ -383,6 +462,21 @@ pub async fn run_testnet_scenario(
             .any(|p| p.symbol.eq_ignore_ascii_case(&params.symbol) && p.size.abs() > 1e-12);
         ensure!(!residual_pos, "residual Testnet position exposure remains");
         report.zero_residual_exposure = true;
+        // Check fill evidence after cleanup so a delayed fill read-back cannot
+        // prevent the position and protective orders from being reconciled.
+        let close_started_ms = close_intent.created_at.timestamp_millis();
+        let close_fills = venue
+            .fetch_account_fills(
+                close_started_ms.saturating_sub(10_000),
+                Utc::now().timestamp_millis().saturating_add(10_000),
+            )
+            .await?;
+        let confirmed = confirmed_close_quantity(&close_fills, &close_intent, &close_res);
+        ensure!(
+            confirmed == filled_dec,
+            "Testnet close fill evidence covers {confirmed} of the {filled_dec} position quantity"
+        );
+        report.close_verified = true;
         Ok(())
     })
     .await;
