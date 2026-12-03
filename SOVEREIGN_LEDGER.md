@@ -478,3 +478,10 @@ only when a public verification key is configured. It still checks both
 credentials together and rejects a partial configuration. The build step
 receives no private key. Checksum-only releases keep the same package and
 verification steps.
+
+### v2.2.7 public package verification
+
+All five jobs passed for the v2.2.7 tag. Independent public downloads matched
+the Evolution manifest and published SHA-256 values for the standalone,
+portable Windows package, Linux package and exact-tag source. The downloaded
+Windows standalone reported version 2.2.7. No funded session was launched.

@@ -1,9 +1,10 @@
 # Release verification
 
-The v2.2.7 candidate adds offline regression coverage for frame cadence,
-nearby render target reuse and Testnet proof budget validation. The isolated
-Windows desktop all-targets run passed 583 tests. Tagged
-release verification and independent package checks are pending.
+The v2.2.7 release passed all five exact-tag CI jobs. The isolated Windows
+desktop all-targets run passed 583 tests. Independent downloads of the four
+public packages matched their SHA-256 checksums and the Evolution manifest
+for commit `b281edf`. The downloaded standalone reported version 2.2.7.
+Comparative Windows GUI frame pacing and funded activation remain open.
 
 The v2.2.6 release passed all five tagged jobs. Independent downloads of the
 Windows standalone, Windows portable package, Linux package and source ZIP

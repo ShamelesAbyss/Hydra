@@ -1,6 +1,6 @@
 # Project Leviathan milestone completion matrix
 
-The v2.2.7 candidate integrates Testnet strategy research into preparation,
+The published v2.2.7 release integrates Testnet strategy research into preparation,
 checks each proof order against its entered budget, separates strategy
 selection from holdout qualification and reduces WGPU rendering overhead.
 Funded Windows activation requires owner-approved account operation.
