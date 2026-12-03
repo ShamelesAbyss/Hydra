@@ -499,6 +499,22 @@ pub fn updates_root_dir() -> PathBuf {
     PathBuf::from("hydra-updates")
 }
 
+const LAST_HANDOFF_ERROR: &str = "last-handoff-error.txt";
+
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn load_last_handoff_error(root: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(root.join(LAST_HANDOFF_ERROR))
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let message = String::from_utf8_lossy(&bytes);
+    let message =
+        crate::telemetry::redact_diagnostic(message.trim_start_matches('\u{feff}').trim());
+    (!message.is_empty()).then_some(message)
+}
+
 pub fn load_diagnostics(root: &Path) -> UpdateDiagnostics {
     let path = root.join("diagnostics.json");
     fs::read_to_string(&path)
@@ -1258,6 +1274,12 @@ pub fn prepare_verified_restart_script(
     let backup = backup_executable(current_exe, &installed_version().to_string(), updates_root)?;
     let script_path = updates_root.join(format!("apply-{}.ps1", uuid::Uuid::new_v4()));
     let pid = std::process::id();
+    let error_report = updates_root.join(LAST_HANDOFF_ERROR);
+    match fs::remove_file(&error_report) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("clear the previous update handoff report"),
+    }
     let script = format!(
         "$ErrorActionPreference = 'Stop'\r\n\
          $targetPid = {pid}\r\n\
@@ -1269,6 +1291,7 @@ pub fn prepare_verified_restart_script(
          $staged = '{staged}'\r\n\
          $dest = '{dest}'\r\n\
          $backup = '{backup}'\r\n\
+         $errorReport = '{error_report}'\r\n\
          $replaced = $false
          $next = \"$dest.{attempt}.next\"
          $previous = \"$dest.{attempt}.previous\"
@@ -1295,14 +1318,19 @@ pub fn prepare_verified_restart_script(
                [IO.File]::Replace($restore, $dest, \"$dest.{attempt}.failed\")\r\n\
              }}\r\n\
              if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne '{backup_sha}') {{ throw 'Original executable could not be verified' }}\r\n\
+             Set-Content -LiteralPath $errorReport -Encoding UTF8 -Value \"$updateError | Starting the verified previous version.\" -ErrorAction SilentlyContinue\r\n\
              Start-Process -FilePath $dest\r\n\
            }} catch {{\r\n\
              $updateError += \" | Recovery failed: $($_.Exception.Message)\"\r\n\
+           }}\r\n\
+           if (-not (Test-Path -LiteralPath $errorReport -PathType Leaf) -or $updateError -like '* | Recovery failed:*') {{\r\n\
+             Set-Content -LiteralPath $errorReport -Encoding UTF8 -Value $updateError -ErrorAction SilentlyContinue\r\n\
            }}\r\n\
            Set-Content -LiteralPath \"$PSCommandPath.error.txt\" -Value $updateError\r\n\
            throw $updateError\r\n\
          }}\r\n",
         attempt = uuid::Uuid::new_v4(),
+        error_report = error_report.display().to_string().replace('\'', "''"),
         sha = staged.sha256,
         backup_sha = backup.sha256,
         staged = staged.staged_path.display().to_string().replace('\'', "''"),
@@ -1490,6 +1518,21 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn last_handoff_error_loads_windows_utf8_report() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(load_last_handoff_error(root.path()).is_none());
+        fs::write(
+            root.path().join(LAST_HANDOFF_ERROR),
+            "\u{feff}Staged checksum mismatch\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_last_handoff_error(root.path()).as_deref(),
+            Some("Staged checksum mismatch")
+        );
+    }
 
     #[test]
     fn sha256_matches_nist_fips_180_4_vectors() {

@@ -52,6 +52,8 @@ impl Default for EvolutionWorkspace {
     fn default() -> Self {
         let updates_root = evolution::updates_root_dir();
         let diagnostics = evolution::load_diagnostics(&updates_root);
+        let status_banner = evolution::load_last_handoff_error(&updates_root)
+            .map(|message| (false, format!("Last update failed. {message}")));
         Self {
             installed: evolution::installed_version(),
             platform: PlatformTarget::current(),
@@ -64,7 +66,7 @@ impl Default for EvolutionWorkspace {
             report: None,
             staged: None,
             diagnostics,
-            status_banner: None,
+            status_banner,
         }
     }
 }

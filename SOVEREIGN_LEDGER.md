@@ -517,3 +517,11 @@ rollback copy is missing or damaged, it restores from the independently
 verified backup. Both paths retain an error diagnostic. An isolated
 PowerShell exercise checked original bytes and restart requests using
 temporary files with process starts mocked.
+
+### Updater failures show in Evolution
+
+The update handoff writes a bounded, readable failure report before it
+restarts the previous executable. Evolution reads the report at startup and
+surfaces it in the update workspace. A new handoff clears the previous
+report. A Windows PowerShell probe confirmed the failure was visible before
+the mocked recovery launch.
