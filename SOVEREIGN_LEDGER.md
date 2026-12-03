@@ -698,3 +698,13 @@ The cockpit retains its current scene targets when the canvas shrinks by one
 resource creation when a layout oscillates around a bucket boundary. Larger
 shrinks and shadow resolution changes still rebuild the targets. The regression
 covers the allocation decision. Native frame timings during capture remain open.
+
+### Optimized Windows cockpit launch routes
+
+The WGPU release-profile binary built from `cbd5184` started a responsive
+native Windows window in four fresh profiles. The launch arguments selected
+spatial Overview with animation enabled, plus Treasury, Evolution and ORACLE
+with reduced motion. Each process was started with a hidden-window request
+and cleaned up after startup. This verifies the launcher accepts the routes
+and reaches a responsive window. Interactive navigation, rendered content
+and comparative frame times during capture remain open.
