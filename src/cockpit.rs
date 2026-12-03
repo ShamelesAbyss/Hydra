@@ -391,9 +391,9 @@ fn load_verified_research_config(
 
 struct BoundaryProposal {
     wallet: String,
-    capital: rust_decimal::Decimal,
     discovery_at: String,
     hold: Option<String>,
+    applied_limits: Option<crate::live_gate::MonitoredPilotLimits>,
 }
 
 const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -1670,35 +1670,50 @@ impl Cockpit {
         let available_capital = verification
             .account_equity_usd
             .min(verification.withdrawable_collateral_usd);
-        if !force
-            && self
-                .boundaries_proposed_for_wallet
-                .as_ref()
-                .is_some_and(|previous| {
-                    previous.wallet == profile.dedicated_wallet_address
-                        && previous.capital == available_capital
-                        && (previous.hold.is_none()
-                            || previous.discovery_at == verification.verified_at)
-                })
-        {
-            return;
-        }
-        let proposal = discovery.suggested_pilot_limits(&self.pilot_strategy_id_input);
-        self.boundaries_proposed_for_wallet = Some(BoundaryProposal {
-            wallet: profile.dedicated_wallet_address.clone(),
-            capital: available_capital,
-            discovery_at: verification.verified_at.clone(),
-            hold: proposal.as_ref().err().map(ToString::to_string),
-        });
-        self.pilot_approved_scope = None;
-        let proposal = match proposal {
-            Ok(proposal) => proposal,
-            Err(_) => {
-                self.pilot_symbols_csv.clear();
+        if !force {
+            if self.strategy_scope_in_use() {
                 return;
             }
+            if let Some(previous) = self
+                .boundaries_proposed_for_wallet
+                .as_ref()
+                .filter(|previous| previous.wallet == profile.dedicated_wallet_address)
+            {
+                if previous.discovery_at == verification.verified_at {
+                    return;
+                }
+                let owner_edited = match previous.applied_limits.as_ref() {
+                    Some(applied) => self.build_owner_pilot_limits().as_ref() != Ok(applied),
+                    None => !self.pilot_symbols_csv.trim().is_empty(),
+                };
+                if owner_edited {
+                    return;
+                }
+            }
+        }
+        let proposal = discovery.suggested_pilot_limits(&self.pilot_strategy_id_input);
+        let wallet = profile.dedicated_wallet_address.clone();
+        let discovery_at = verification.verified_at.clone();
+        self.pilot_approved_scope = None;
+        let hold = match proposal {
+            Ok(proposal) => {
+                self.apply_proposed_limits(&proposal);
+                None
+            }
+            Err(error) => {
+                self.pilot_symbols_csv.clear();
+                Some(error.to_string())
+            }
         };
-        self.apply_proposed_limits(&proposal);
+        self.boundaries_proposed_for_wallet = Some(BoundaryProposal {
+            wallet,
+            discovery_at,
+            applied_limits: self.build_owner_pilot_limits().ok(),
+            hold,
+        });
+        if self.pilot_symbols_csv.is_empty() {
+            return;
+        }
         self.engine_ipc_notice = Some(format!(
             "Suggested {} limits from ${:.2} available capital and markets that fit at discovery prices.",
             self.selected_network.label(), available_capital
@@ -2510,7 +2525,6 @@ impl Cockpit {
     }
 
     fn engine_ipc_panel(&mut self, ui: &mut egui::Ui) {
-        self.maybe_auto_propose_limits(false);
         ui.group(|ui| {
             ui.horizontal_wrapped(|ui| {
                 section_title(ui, "SOVEREIGN AUTONOMOUS CONTROL CENTER", CYAN);

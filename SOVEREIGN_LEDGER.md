@@ -769,3 +769,12 @@ ranked market observations on the selected network. The refresh uses the
 existing read-only discovery worker and runs only when no session scope
 is approved, starting or loaded into a supervised worker. A failed market
 proposal can then be reconsidered against the new discovery snapshot.
+
+### Ranked market changes reach the next draft session
+
+When wallet discovery finishes, Hydra can refresh its untouched draft
+even if available collateral is identical to the previous snapshot. The
+comparison uses the last applied session limits to preserve owner edits.
+An approved, starting or loaded session is excluded from automatic draft
+replacement. The explicit suggestion control can still request a new
+draft. The cockpit evaluates new proposals on discovery completion.
