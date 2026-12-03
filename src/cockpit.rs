@@ -368,12 +368,25 @@ struct ResearchJob {
 enum ResearchJobResult {
     Evaluated {
         outcome: Box<crate::autonomy::AutonomousResearchOutcome>,
-        shadow: bool,
+        proposed_config: Option<Box<crate::fang_engine::UnifiedStrategyConfig>>,
     },
     RestoredMainnet {
         path: PathBuf,
         digest: String,
+        config: Box<crate::fang_engine::UnifiedStrategyConfig>,
     },
+}
+
+fn load_verified_research_config(
+    path: &std::path::Path,
+    digest: &str,
+) -> anyhow::Result<Box<crate::fang_engine::UnifiedStrategyConfig>> {
+    let config = crate::fang_engine::UnifiedStrategyConfig::load_artifact(path)?;
+    anyhow::ensure!(
+        config.config_sha3()? == digest,
+        "The researched strategy changed. Run preparation again."
+    );
+    Ok(Box::new(config))
 }
 
 struct BoundaryProposal {
@@ -1666,8 +1679,20 @@ impl Cockpit {
                         crate::autonomy::find_qualified_mainnet_strategy(&out_dir, trust, &cancel)
                     })
                 {
-                    handle.finish(true, "Recovered current qualified Mainnet strategy.");
-                    let _ = tx.send(Ok(ResearchJobResult::RestoredMainnet { path, digest }));
+                    let result = load_verified_research_config(&path, &digest)
+                        .map(|config| ResearchJobResult::RestoredMainnet {
+                            path,
+                            digest,
+                            config,
+                        })
+                        .map_err(|error| {
+                            crate::telemetry::redact_diagnostic(&format!("{error:#}"))
+                        });
+                    let message = result.as_ref().map_or_else(String::as_str, |_| {
+                        "Recovered current qualified Mainnet strategy."
+                    });
+                    handle.finish(result.is_ok(), message);
+                    let _ = tx.send(result);
                     ctx.request_repaint();
                     return;
                 }
@@ -1679,11 +1704,23 @@ impl Cockpit {
                     &cancel,
                     Some(&handle),
                 );
-                let out = match res {
-                    Ok(outcome) => Ok(ResearchJobResult::Evaluated {
+                let res = res.and_then(|outcome| {
+                    let proposed_config =
+                        if !shadow && (net.is_testnet() || outcome.qualified_for_mainnet) {
+                            Some(load_verified_research_config(
+                                &outcome.strategy_artifact_path,
+                                &outcome.recommended_config_sha3,
+                            )?)
+                        } else {
+                            None
+                        };
+                    Ok(ResearchJobResult::Evaluated {
                         outcome: Box::new(outcome),
-                        shadow,
-                    }),
+                        proposed_config,
+                    })
+                });
+                let out = match res {
+                    Ok(result) => Ok(result),
                     Err(e) => {
                         let msg = crate::telemetry::redact_diagnostic(&format!("{e:#}"));
                         handle.finish(false, msg.clone());
@@ -1889,35 +1926,20 @@ impl Cockpit {
                     _ if !current_scope => {}
                     Ok(ResearchJobResult::Evaluated {
                         outcome: out,
-                        shadow,
+                        proposed_config,
                     }) if out.network == self.selected_network => {
-                        if !shadow
-                            && !self.strategy_scope_in_use()
-                            && (self.selected_network.is_testnet() || out.qualified_for_mainnet)
+                        if let Some(config) =
+                            proposed_config.filter(|_| !self.strategy_scope_in_use())
                         {
-                            use crate::fang_engine::UnifiedStrategyConfig;
-                            match UnifiedStrategyConfig::load_artifact(&out.strategy_artifact_path)
-                            {
-                                Ok(config)
-                                    if config.config_sha3().is_ok_and(|value| {
-                                        value == out.recommended_config_sha3
-                                    }) =>
-                                {
-                                    self.treasury.set_selected_strategy_artifact(
-                                        &out.strategy_artifact_path,
-                                        config,
-                                        out.recommended_config_sha3.clone(),
-                                    );
-                                    self.pilot_approved_scope = None;
-                                    self.engine_ipc_notice = Some(out.explanation.clone());
-                                }
-                                _ => {
-                                    self.engine_ipc_notice = Some("The researched strategy changed or could not be read. Run preparation again.".into());
-                                }
-                            }
-                        } else {
-                            self.engine_ipc_notice = Some(out.explanation.clone());
+                            self.treasury.set_selected_strategy_artifact(
+                                &out.strategy_artifact_path,
+                                *config,
+                                out.recommended_config_sha3.clone(),
+                            );
+                            self.pilot_approved_scope = None;
                         }
+                        self.treasury.invalidate_trusted_cache();
+                        self.engine_ipc_notice = Some(out.explanation.clone());
                         self.last_research_outcome = Some(*out);
                     }
                     Ok(ResearchJobResult::Evaluated { outcome: out, .. }) => {
@@ -1926,23 +1948,18 @@ impl Cockpit {
                             out.network.label()
                         ));
                     }
-                    Ok(ResearchJobResult::RestoredMainnet { path, digest }) => {
+                    Ok(ResearchJobResult::RestoredMainnet {
+                        path,
+                        digest,
+                        config,
+                    }) => {
                         if self.selected_network.is_mainnet() && !self.strategy_scope_in_use() {
-                            use crate::fang_engine::UnifiedStrategyConfig;
-                            match UnifiedStrategyConfig::load_artifact(&path) {
-                                Ok(config)
-                                    if config.config_sha3().is_ok_and(|value| value == digest) =>
-                                {
-                                    self.treasury
-                                        .set_selected_strategy_artifact(&path, config, digest);
-                                    self.pilot_approved_scope = None;
-                                    self.last_research_outcome = None;
-                                    self.engine_ipc_notice = Some("Recovered a saved Mainnet strategy with current qualification evidence.".into());
-                                }
-                                _ => {
-                                    self.engine_ipc_notice = Some("Saved strategy is unavailable or changed after verification. Run preparation again.".into());
-                                }
-                            }
+                            self.treasury
+                                .set_selected_strategy_artifact(&path, *config, digest);
+                            self.treasury.invalidate_trusted_cache();
+                            self.pilot_approved_scope = None;
+                            self.last_research_outcome = None;
+                            self.engine_ipc_notice = Some("Recovered a saved Mainnet strategy with current qualification evidence.".into());
                         }
                     }
                     Err(e) => {

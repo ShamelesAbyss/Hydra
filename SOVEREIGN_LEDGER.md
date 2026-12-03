@@ -458,3 +458,11 @@ waiting for a setup. A shadow-ranked or disabled strategy cannot appear as
 the active strategy simply because the current cycle found no candidate.
 This change affects reporting and leaves strategy selection and risk gates
 in the existing engine path.
+
+### Research artifact verification off the render thread
+
+The research worker now loads and verifies the strategy artifact before
+returning it to the cockpit. The UI applies the verified configuration only
+when its originating network is current and the strategy scope is free.
+The worker also verifies saved configurations during restoration. New
+research results invalidate cached evidence and trigger a fresh lookup.
