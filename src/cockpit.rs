@@ -509,6 +509,21 @@ fn cockpit_repaint_period(reduced_motion: bool, foreground: bool, target_fps: u3
     Duration::from_secs_f64(1.0 / f64::from(target_fps))
 }
 
+fn drawer_animation_step(height: f32, target: f32, elapsed_seconds: f32) -> f32 {
+    let remaining = (1.0_f32 - 0.22).powf(elapsed_seconds.clamp(0.0, 0.1) * 60.0);
+    target + (height - target) * remaining
+}
+
+#[test]
+fn drawer_animation_moves_the_same_distance_at_different_frame_rates() {
+    let at_60 = drawer_animation_step(200.0, 400.0, 1.0 / 60.0);
+    let half = drawer_animation_step(200.0, 400.0, 1.0 / 120.0);
+    let at_120 = drawer_animation_step(half, 400.0, 1.0 / 120.0);
+    assert!((at_60 - 244.0).abs() < 0.001);
+    assert!((at_60 - at_120).abs() < 0.001);
+    assert_eq!(drawer_animation_step(200.0, 400.0, 0.0), 200.0);
+}
+
 fn cockpit_repaint_delay(period: Duration, elapsed: Duration, predicted_dt: f32) -> Duration {
     // egui subtracts predicted_dt from the requested delay. At the default
     // 60 Hz this can erase the whole delay and run at the monitor refresh rate.
@@ -4871,9 +4886,8 @@ impl eframe::App for Cockpit {
             self.frame_stats.clear();
             self.displayed_frame_summary = None;
         }
-        let new_frame = foreground && self.last_frame_number != Some(frame_number);
-        let cadence = if new_frame {
-            self.last_frame_number = Some(frame_number);
+        let new_frame = self.last_frame_number.replace(frame_number) != Some(frame_number);
+        let cadence = if new_frame && foreground {
             self.last_frame
                 .replace(frame_start)
                 .map(|last| frame_start.saturating_duration_since(last))
@@ -5007,13 +5021,18 @@ impl eframe::App for Cockpit {
                 self.spatial.close_all_unpinned();
             }
         }
-        // Smooth damped choreography for drawer height presets (instant when reduced motion).
-        if (self.details_height - self.target_details_height).abs() > 0.5 {
-            if self.reduced_motion {
-                self.details_height = self.target_details_height;
+        if new_frame {
+            self.details_height = if self.reduced_motion
+                || (self.details_height - self.target_details_height).abs() <= 0.5
+            {
+                self.target_details_height
             } else {
-                self.details_height += (self.target_details_height - self.details_height) * 0.22;
-            }
+                drawer_animation_step(
+                    self.details_height,
+                    self.target_details_height,
+                    ui.input(|input| input.unstable_dt),
+                )
+            };
         }
         let states = self.head_states();
         let details_accent = match self.workspace {

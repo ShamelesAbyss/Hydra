@@ -833,3 +833,11 @@ The UI rate now counts updates across elapsed sample time. A regression
 covers short redraw bursts separated by an idle gap, which previously
 could display a misleading rate above 400 updates per second. Frame-gap
 percentiles and GPU pass timings remain available separately.
+
+### Frame-rate-independent cockpit drawer motion
+
+The classic cockpit drawer now advances its animation once per frame
+using elapsed time. Opening and resizing no longer run at different
+speeds solely because the display redraws at a different cadence.
+Reduced motion still snaps directly to the target height. The regression
+checks equal travel over one 60 Hz frame or two 120 Hz frames.
