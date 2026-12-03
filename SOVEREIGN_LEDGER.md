@@ -283,3 +283,8 @@ scope before dispatch. The worker remains authoritative for activation.
 The cockpit renews supervision using the active session ID from the worker
 response. The renewal button still requires an explicit click, and the worker
 validates the exact session and lease. The editable session ID was removed.
+
+Worker activation now also requires a completed tick within 30 seconds.
+The cockpit explains the stale-tick hold, and the worker independently checks
+freshness at authorization time. Offline tests check missing, future and
+expired tick timestamps.

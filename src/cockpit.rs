@@ -374,6 +374,7 @@ const PREPARATION_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 fn worker_activation_hold(
     state: &crate::engine_ipc::EngineControlResponse,
+    now_ms: i64,
 ) -> Option<&'static str> {
     if !state.ok || state.supervisor_pid.is_none() || !state.supervisor_alive {
         Some("The worker is waiting for a healthy Watchdog connection.")
@@ -383,6 +384,8 @@ fn worker_activation_hold(
         Some("This is an observation-only worker. Shut it down before arming a session.")
     } else if state.engine_ticks == 0 {
         Some("Waiting for the worker's first recovery tick.")
+    } else if !crate::engine_worker::activation_tick_is_fresh(state.last_tick_ms, now_ms) {
+        Some("The worker has not completed a recent engine tick.")
     } else if state.unresolved_intents != 0 || state.recovery_status != "clean" {
         Some("The worker still has recovery or settlement work to resolve.")
     } else if !state.protective_stops_verified {
@@ -405,22 +408,24 @@ fn cockpit_waits_for_worker_recovery_and_protection() {
         }))
         .unwrap();
     assert_eq!(
-        worker_activation_hold(&state),
+        worker_activation_hold(&state, 1_000),
         Some("Waiting for the worker's first recovery tick.")
     );
     state.engine_ticks = 1;
+    state.last_tick_ms = 1_000;
     state.recovery_status = "clean".into();
     assert_eq!(
-        worker_activation_hold(&state),
+        worker_activation_hold(&state, 1_000),
         Some("The worker has not verified protective stops.")
     );
     state.protective_stops_verified = true;
-    assert_eq!(worker_activation_hold(&state), None);
+    assert_eq!(worker_activation_hold(&state, 1_000), None);
+    assert!(worker_activation_hold(&state, 31_001).is_some());
     state.unresolved_intents = 1;
-    assert!(worker_activation_hold(&state).is_some());
+    assert!(worker_activation_hold(&state, 1_000).is_some());
     state.unresolved_intents = 0;
     state.supervisor_alive = false;
-    assert!(worker_activation_hold(&state).is_some());
+    assert!(worker_activation_hold(&state, 1_000).is_some());
 }
 
 pub struct Cockpit {
@@ -2033,7 +2038,8 @@ impl Cockpit {
                 match msg.result {
                     Ok(resp) => {
                         let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
-                        let activation_hold = worker_activation_hold(&resp);
+                        let activation_hold =
+                            worker_activation_hold(&resp, chrono::Utc::now().timestamp_millis());
                         let first_tick_pending = resp.engine_ticks == 0
                             && resp.ok
                             && !resp.emergency_suspended
@@ -2611,7 +2617,9 @@ impl Cockpit {
                 let worker_compatible = self.engine_ipc_state.as_ref().is_none_or(|state| {
                     state.deployed_strategy_config_sha3 == cfg_sha
                 });
-                let activation_hold = self.engine_ipc_state.as_ref().and_then(worker_activation_hold);
+                let activation_hold = self.engine_ipc_state.as_ref().and_then(|state| {
+                    worker_activation_hold(state, chrono::Utc::now().timestamp_millis())
+                });
                 let worker_recovered = activation_hold.is_none();
                 if let Some(hold) = activation_hold {
                     ui.colored_label(AMBER, hold);

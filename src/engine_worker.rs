@@ -29,6 +29,21 @@ use std::sync::Arc;
 use tokio::time::{sleep, Duration};
 
 const SHADOW_RESEARCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const MAX_ACTIVATION_TICK_AGE_MS: i64 = 30_000;
+
+pub(crate) fn activation_tick_is_fresh(last_tick_ms: i64, now_ms: i64) -> bool {
+    last_tick_ms > 0
+        && (0..=MAX_ACTIVATION_TICK_AGE_MS).contains(&now_ms.saturating_sub(last_tick_ms))
+}
+
+#[cfg(test)]
+#[test]
+fn activation_refuses_stale_missing_and_future_ticks() {
+    assert!(activation_tick_is_fresh(1_000, 31_000));
+    assert!(!activation_tick_is_fresh(1_000, 31_001));
+    assert!(!activation_tick_is_fresh(0, 1_000));
+    assert!(!activation_tick_is_fresh(1_001, 1_000));
+}
 
 #[derive(Debug, PartialEq, Eq)]
 enum ShadowResearchAction {
@@ -418,6 +433,10 @@ pub async fn run_headless_engine_worker_with_venues(
                 snap.engine_ticks > 0 && snap.recovery_status == "clean",
                 "cannot activate until engine recovery and settlement checks are clean (status: {})",
                 snap.recovery_status
+            );
+            ensure!(
+                activation_tick_is_fresh(snap.last_tick_ms, Utc::now().timestamp_millis()),
+                "cannot activate until the worker reports a fresh completed engine tick"
             );
             ensure!(
                 snap.protective_stops_verified,
