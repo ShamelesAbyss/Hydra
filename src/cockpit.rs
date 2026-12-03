@@ -2033,6 +2033,16 @@ impl Cockpit {
         let _ = (frame_start, ui);
     }
 
+    fn treasury_ready_for_activation(&self) -> bool {
+        self.treasury.is_wallet_configured()
+            && self.treasury.is_venue_verified()
+            && self
+                .treasury
+                .profile()
+                .is_some_and(|profile| profile.wallet_authorized && profile.risk_acknowledged)
+            && !self.treasury.is_suspended()
+    }
+
     fn strategy_scope_in_use(&self) -> bool {
         self.pilot_approved_scope.is_some()
             || self.pending_auto_activate.is_some()
@@ -2113,7 +2123,7 @@ impl Cockpit {
                             {
                                 if activation_hold.is_none()
                                     && net == self.selected_network
-                                    && !self.treasury.is_suspended()
+                                    && self.treasury_ready_for_activation()
                                     && self
                                         .build_owner_pilot_limits()
                                         .is_ok_and(|current| current == limits)
@@ -2533,13 +2543,7 @@ impl Cockpit {
                 .map(|state| state.deployed_risk_policy_sha3.clone())
                 .filter(|digest| digest.len() == 64)
                 .or_else(|| crate::aegis_sovereign::SovereignRiskPolicy::default().policy_sha3().ok());
-            let treasury_ok = self.treasury.is_wallet_configured()
-                && self.treasury.is_venue_verified()
-                && self
-                    .treasury
-                    .profile()
-                    .is_some_and(|p| p.wallet_authorized && p.risk_acknowledged)
-                && !self.treasury.is_suspended();
+            let treasury_ok = self.treasury_ready_for_activation();
             let built_limits = self.build_owner_pilot_limits();
 
             ui.separator();
@@ -2661,13 +2665,21 @@ impl Cockpit {
                 } else {
                     "AWAKEN LEVIATHAN".into()
                 };
+                let prepare_research = self.auto_research_rx.is_none()
+                    && if self.selected_network.is_testnet() {
+                        self.treasury.is_wallet_configured()
+                            && self.treasury.selected_strategy_config_path().is_none()
+                            && !self.strategy_scope_in_use()
+                    } else {
+                        historical_missing
+                    };
+                let prepare_paper = self.selected_network.is_mainnet()
+                    && paper_missing && self.auto_public_paper_rx.is_none();
                 let can_prepare = !self.treasury.is_suspended()
                     && !self.engine_ipc_state.as_ref().is_some_and(|state| state.pilot_active)
                     && self.pending_auto_activate.is_none()
                     && ((!self.treasury.is_venue_verified() && !self.treasury.verifying())
-                        || (self.selected_network.is_mainnet()
-                            && ((historical_missing && self.auto_research_rx.is_none())
-                                || (paper_missing && self.auto_public_paper_rx.is_none()))));
+                        || prepare_research || prepare_paper);
                 let worker_compatible = self.engine_ipc_state.as_ref().is_none_or(|state| {
                     state.deployed_strategy_config_sha3 == cfg_sha
                 });
@@ -2737,13 +2749,11 @@ impl Cockpit {
                         } else if !self.treasury.is_venue_verified() {
                             self.treasury.trigger_active_wallet_discovery(ui.ctx());
                         }
-                        if self.selected_network.is_mainnet() {
-                            if historical_missing {
-                                self.start_autonomous_research(ui.ctx(), true, self.strategy_scope_in_use());
-                            }
-                            if paper_missing {
-                                self.start_auto_public_paper(ui.ctx());
-                            }
+                        if prepare_research {
+                            self.start_autonomous_research(ui.ctx(), true, self.strategy_scope_in_use());
+                        }
+                        if prepare_paper {
+                            self.start_auto_public_paper(ui.ctx());
                         }
                     } else if let Ok(lim) = built_limits.clone() {
                         let Some((consent, approved_config, approved_risk, _)) = self.pilot_approved_scope.take() else { return; };

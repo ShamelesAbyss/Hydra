@@ -368,3 +368,12 @@ Changed capital rebuilds the proposal and invalidates its prior approval.
 The cockpit checks network, wallet and signer identity before using a
 discovery snapshot. Activation and execution still check current balances
 and exchange constraints independently.
+
+### Unified Testnet preparation
+
+Awaken Leviathan now starts Testnet research from the main preparation control
+when a wallet is configured and no strategy is selected. Mainnet preparation
+still starts whichever historical or paper checks are missing. If wallet
+verification, authorization or risk acknowledgment changes during supervised
+worker startup, the queued activation must pass the Treasury check again
+before dispatch. Activating a financial session still requires owner approval.
