@@ -868,3 +868,17 @@ The windows used classic mode with animation enabled.
 These samples measure UI build cadence under short, idle conditions.
 They leave compositor presentation, sustained capture, and loaded scene
 measurements open.
+
+### Frame pacing across workspace launch routes
+
+At a 60 Hz target, Treasury, ORACLE, and Spatial recorded median UI gaps of
+17.05, 17.05, and 17.04 ms. Their largest gaps in the 120-update windows
+were 17.61, 17.98, and 17.78 ms respectively.
+
+Evolution's initial 120-update samples included extra short redraws.
+Three runs measured median gaps near 7.2 ms and p99 gaps between 17.37
+and 17.51 ms. A temporary repaint trace attributed the early requests
+to egui scroll-area animation. Once the initial animation settled, the
+trace showed paced updates around 17 ms apart, with occasional immediate
+worker wake-ups. These checks used native launch routes and did not
+measure click-driven transitions or displayed frames during capture.
