@@ -806,3 +806,17 @@ Windows profile. A second isolated profile launched a responsive spatial
 WGPU cockpit with reduced motion. The launch check used the local debug
 build and requested a hidden window. It does not verify interactive
 controls, frame times, or a funded session.
+
+### Interactive Windows workspace verification
+
+In the isolated `7fa6a59` debug build, the WGPU classic cockpit rendered
+the dormant Overview and opened Treasury and Evolution from the visible
+workspace bar. Treasury showed its unconfigured Testnet wallet route.
+Evolution showed the installed version, maintenance gate and signing
+status. The Alt+T attempt did not visibly change workspaces during this
+run. No wallet was connected and no trading or update action was taken.
+
+The built-in UI diagnostics showed estimates above 400 UI updates per
+second in reduced-motion Overview and Treasury. This is a UI cadence
+observation, not a GPU presentation measurement. The unusually frequent
+repaints remain open for investigation.
