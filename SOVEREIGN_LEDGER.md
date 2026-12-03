@@ -609,3 +609,8 @@ independently verified v2.2.6 and v2.2.8 release binaries in a temporary
 directory. The installed slot matched v2.2.8, the rollback slot matched
 v2.2.6, and the script requested exactly one mocked restart. No installed
 application or user data was touched.
+
+The startup-failure handoff was also exercised with verified release
+binaries and mocked launches. When the replacement's rollback copy was
+deliberately damaged, the script restored v2.2.6 from the verified backup,
+retained the rejected v2.2.8 binary, and wrote a recovery diagnostic.
