@@ -466,7 +466,6 @@ pub struct Cockpit {
     engine_ipc_state: Option<crate::engine_ipc::EngineControlResponse>,
     engine_ipc_notice: Option<String>,
     engine_ipc_nonce: u64,
-    engine_pilot_session_input: String,
     last_engine_ipc_poll: Option<Instant>,
     engine_ipc_network_generation: u64,
     engine_ipc_tx: SyncSender<EngineIpcTaskReq>,
@@ -741,7 +740,6 @@ impl Cockpit {
             engine_ipc_state: None,
             engine_ipc_notice: None,
             engine_ipc_nonce: 1,
-            engine_pilot_session_input: String::new(),
             last_engine_ipc_poll: None,
             engine_ipc_network_generation: 0,
             engine_ipc_tx,
@@ -1521,7 +1519,6 @@ impl Cockpit {
         }
         self.engine_ipc_state = None;
         self.engine_ipc_poll_in_flight = false;
-        self.engine_pilot_session_input.clear();
         self.pending_auto_activate = None;
         self.next_preparation_cycle = None;
         self.pilot_approved_scope = None;
@@ -2091,11 +2088,6 @@ impl Cockpit {
                             "[IPC ok={}] mode={} susp={} :: {}",
                             resp.ok, resp.mode, resp.emergency_suspended, resp.message
                         ));
-                        if let Some(ref sid) = resp.active_pilot_session_id {
-                            self.engine_pilot_session_input = sid.clone();
-                        } else if !resp.pilot_active {
-                            self.engine_pilot_session_input.clear();
-                        }
                         self.engine_ipc_state = Some(resp);
                     }
                     Err(e) => {
@@ -2388,11 +2380,6 @@ impl Cockpit {
             });
 
             if let Some(ref st) = self.engine_ipc_state {
-                if let Some(ref sid) = st.active_pilot_session_id {
-                    if self.engine_pilot_session_input.trim().is_empty() {
-                        self.engine_pilot_session_input = sid.clone();
-                    }
-                }
                 let sup_str = match st.supervisor_pid {
                     Some(spid) => format!(
                         "Watchdog PID {spid} ({})",
@@ -2850,19 +2837,19 @@ impl Cockpit {
 
             if self.engine_ipc_state.as_ref().is_some_and(|s| s.pilot_active) {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Session ID:").small().color(MUTED));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.engine_pilot_session_input)
-                            .hint_text("Active session UUID")
-                            .desired_width(220.0),
-                    );
-                    if ui.button("Renew Supervision Lease").clicked() {
-                        let sid = self.engine_pilot_session_input.trim().to_string();
-                        self.send_engine_ipc_command(
-                            crate::engine_ipc::EngineControlCommand::RenewPilotSupervision {
-                                session_id: sid,
-                            },
-                        );
+                    let session_id = self.engine_ipc_state.as_ref()
+                        .filter(|state| state.supervisor_alive && !state.emergency_suspended)
+                        .and_then(|state| state.active_pilot_session_id.as_ref())
+                        .filter(|id| !id.is_empty());
+                    if ui.add_enabled(session_id.is_some(), egui::Button::new("Renew Supervision Lease"))
+                        .on_disabled_hover_text("Wait for the worker to report an active supervised session.")
+                        .clicked()
+                    {
+                        if let Some(session_id) = session_id.cloned() {
+                            self.send_engine_ipc_command(
+                                crate::engine_ipc::EngineControlCommand::RenewPilotSupervision { session_id },
+                            );
+                        }
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut self.pilot_close_confirm_input)

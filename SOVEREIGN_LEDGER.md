@@ -279,3 +279,7 @@ missing supervision, suspension, an observation-only worker, incomplete
 recovery, unsettled intents or missing protective-stop verification. A pending
 startup also compares the current limits and strategy digest with the approved
 scope before dispatch. The worker remains authoritative for activation.
+
+The cockpit renews supervision using the active session ID from the worker
+response. The renewal button still requires an explicit click, and the worker
+validates the exact session and lease. The editable session ID was removed.
