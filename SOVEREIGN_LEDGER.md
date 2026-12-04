@@ -1002,3 +1002,12 @@ commit. The Windows portable ZIP passed its CRC check, contained the
 same executable as the standalone download, and preserved the tagged
 README and memorial rule. These checks downloaded the published bytes
 without running the package.
+
+### Optimized Windows cockpit verification on e59d4c7
+
+The release-profile WGPU cockpit built successfully. Its local executable
+SHA-256 was b9750668c79d66a9fad6542bba8dc21826fc90bdde55387f15864e289be3e083.
+Spatial Overview and classic Treasury both launched responsive windows
+in isolated profiles. At a 60 Hz target, each 120-update sample had a
+median UI gap of about 17 ms and a maximum of 17.52 ms or less.
+These are local UI timing samples. No release was produced by this build.
