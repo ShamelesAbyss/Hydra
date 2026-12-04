@@ -351,6 +351,7 @@ struct EngineIpcTaskReq {
     id: String,
     nonce: u64,
     cmd: crate::engine_ipc::EngineControlCommand,
+    expected_worker_pid: Option<u32>,
 }
 
 struct EngineIpcTaskResp {
@@ -836,8 +837,12 @@ impl Cockpit {
                         if stop_flag.load(Ordering::Relaxed) {
                             break;
                         }
-                        let result = crate::engine_ipc::EngineIpcClient::send_command(
-                            &req.root, &req.id, req.nonce, req.cmd,
+                        let result = crate::engine_ipc::EngineIpcClient::send_command_for_worker(
+                            &req.root,
+                            &req.id,
+                            req.nonce,
+                            req.cmd,
+                            req.expected_worker_pid,
                         )
                         .map_err(|e| format!("{e:#}"));
                         if ipc_resp_tx
@@ -2480,6 +2485,7 @@ impl Cockpit {
             id: self.engine_ipc_id.clone(),
             nonce: self.engine_ipc_nonce,
             cmd: crate::engine_ipc::EngineControlCommand::GetState,
+            expected_worker_pid: None,
         };
         if self.engine_ipc_tx.try_send(req).is_ok() {
             self.engine_ipc_poll_in_flight = true;
@@ -2487,6 +2493,22 @@ impl Cockpit {
     }
 
     fn send_engine_ipc_command(&mut self, cmd: crate::engine_ipc::EngineControlCommand) {
+        use crate::engine_ipc::EngineControlCommand;
+        let expected_worker_pid = if matches!(
+            &cmd,
+            EngineControlCommand::ActivateAutonomousTestnet { .. }
+                | EngineControlCommand::ActivateRestrictedPilot { .. }
+        ) {
+            let Some(state) = self.engine_ipc_state.as_ref() else {
+                self.engine_ipc_notice = Some(
+                    "No supervised worker is available. Review and approve the session again once connected.".into(),
+                );
+                return;
+            };
+            Some(state.pid)
+        } else {
+            None
+        };
         let desc = crate::engine_ipc::descriptor_path(&self.engine_ipc_root, &self.engine_ipc_id);
         if !desc.is_file() {
             self.engine_ipc_state = None;
@@ -2504,6 +2526,7 @@ impl Cockpit {
             id: self.engine_ipc_id.clone(),
             nonce: self.engine_ipc_nonce,
             cmd,
+            expected_worker_pid,
         };
         match self.engine_ipc_tx.try_send(req) {
             Ok(()) => {

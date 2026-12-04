@@ -1592,8 +1592,22 @@ impl EngineIpcClient {
         nonce: u64,
         command: EngineControlCommand,
     ) -> Result<EngineControlResponse> {
+        Self::send_command_for_worker(root, engine_id, nonce, command, None)
+    }
+
+    pub(crate) fn send_command_for_worker(
+        root: &Path,
+        engine_id: &str,
+        nonce: u64,
+        command: EngineControlCommand,
+        expected_pid: Option<u32>,
+    ) -> Result<EngineControlResponse> {
         let p = descriptor_path(root, engine_id);
         let desc: EngineControlDescriptor = serde_json::from_str(&fs::read_to_string(&p)?)?;
+        ensure!(
+            expected_pid.is_none_or(|pid| desc.pid == pid),
+            "The worker changed before activation was sent. Review and approve the session again."
+        );
         let req = AuthenticatedEngineRequest {
             token_hex: desc.token_hex,
             nonce,
@@ -1627,6 +1641,30 @@ impl EngineIpcClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_bound_command_refuses_a_changed_destination_before_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let _server = EngineIpcServer::start(dir.path(), "worker-bound").unwrap();
+        let nonce = EngineIpcClient::next_nonce();
+        let result = EngineIpcClient::send_command_for_worker(
+            dir.path(),
+            "worker-bound",
+            nonce,
+            EngineControlCommand::GetState,
+            Some(0),
+        );
+        assert!(result.unwrap_err().to_string().contains("worker changed"));
+        let state = EngineIpcClient::send_command_for_worker(
+            dir.path(),
+            "worker-bound",
+            nonce,
+            EngineControlCommand::GetState,
+            Some(std::process::id()),
+        )
+        .unwrap();
+        assert!(state.ok);
+    }
 
     #[test]
     fn authenticated_engine_ipc_enforces_tokens_nonces_oversized_bounds_and_live_mode_blocks() {

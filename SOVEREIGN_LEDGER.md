@@ -1067,3 +1067,8 @@ Pending activation now remembers the first healthy supervised worker it
 observes. If a later status response identifies a different worker
 before activation is submitted, the cockpit clears the pending approval
 and asks the owner to review the session again.
+
+The cockpit now carries the reviewed worker PID through its IPC queue
+for activation. The sender checks the descriptor PID before connecting
+and refuses a changed destination. A loopback regression verifies the
+refusal happens before a request consumes its nonce.
