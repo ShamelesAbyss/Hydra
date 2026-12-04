@@ -1117,15 +1117,7 @@ impl Cockpit {
             self.graphics_controls(ui);
             return;
         }
-        let saved = self.workspace;
-        let rendered = Self::spatial_id_to_workspace(id);
-        self.workspace = rendered;
-        self.body(ui);
-        // A panel can navigate to another workspace. Restore the previous
-        // selection only when the panel was rendered without navigation.
-        if self.workspace == rendered {
-            self.workspace = saved;
-        }
+        self.body(ui, Self::spatial_id_to_workspace(id));
     }
 
     fn render_spatial_dock(
@@ -1368,15 +1360,15 @@ impl Cockpit {
         }
     }
 
-    fn body(&mut self, ui: &mut egui::Ui) {
-        if let Workspace::Head(sel) = self.workspace {
+    fn body(&mut self, ui: &mut egui::Ui, rendered: Workspace) {
+        if let Workspace::Head(sel) = rendered {
             ui.horizontal(|ui| {
                 if ui
                     .small_button("<< Sovereign Overview (Esc)")
                     .on_hover_text("Return 3D camera & workspace to unified overview")
                     .clicked()
                 {
-                    self.workspace = Workspace::Overview;
+                    self.open_workspace(Workspace::Overview);
                 }
                 ui.label(
                     RichText::new(format!("FOCUSED SUBSYSTEM · {}", HEADS[sel].0))
@@ -1387,7 +1379,7 @@ impl Cockpit {
             });
             ui.add_space(4.0);
         }
-        if self.workspace == Workspace::Treasury {
+        if rendered == Workspace::Treasury {
             let events = self.treasury.show(
                 ui,
                 self.snapshot.as_deref(),
@@ -1411,7 +1403,7 @@ impl Cockpit {
             }
             return;
         }
-        if self.workspace == Workspace::Evolution {
+        if rendered == Workspace::Evolution {
             let data_dir = &self.base_data_dir;
             let events = self.evolution.show(
                 ui,
@@ -1442,13 +1434,13 @@ impl Cockpit {
             }
             return;
         }
-        if self.workspace == Workspace::Source
-            || (self.workspace == Workspace::Overview && self.snapshot.is_none())
+        if rendered == Workspace::Source
+            || (rendered == Workspace::Overview && self.snapshot.is_none())
         {
             self.source_controls(ui);
         }
 
-        if let Workspace::Head(index @ (1..=3)) = self.workspace {
+        if let Workspace::Head(index @ (1..=3)) = rendered {
             ui.heading(RichText::new(HEADS[index].0).color(HEADS[index].2));
             self.diagnostics.show(ui, index);
             if let Some(data) = self.snapshot.clone() {
@@ -1466,7 +1458,7 @@ impl Cockpit {
             return;
         }
 
-        if self.workspace == Workspace::Head(0) {
+        if rendered == Workspace::Head(0) {
             ui.heading(RichText::new("HUNTER / MARKET RADAR").color(CYAN));
             self.hunter.show(ui);
             if let Some(data) = self.snapshot.clone() {
@@ -1476,16 +1468,16 @@ impl Cockpit {
             }
             return;
         }
-        if let Workspace::Head(index @ (5 | 6)) = self.workspace {
+        if let Workspace::Head(index @ (5 | 6)) = rendered {
             ui.heading(RichText::new(HEADS[index].0).color(HEADS[index].2));
             self.research.show(ui, index == 6);
             return;
         }
-        if self.workspace == Workspace::Overview {
+        if rendered == Workspace::Overview {
             self.engine_ipc_panel(ui);
         }
         let Some(data) = self.snapshot.clone() else {
-            if self.workspace == Workspace::Overview {
+            if rendered == Workspace::Overview {
                 ui.add_space(10.0);
                 self.synapse_section(ui);
             }
@@ -1523,7 +1515,7 @@ impl Cockpit {
                 "Showing the last successful snapshot; this view may be stale.",
             );
         }
-        match self.workspace {
+        match rendered {
             Workspace::Overview => {
                 self.overview(ui, &data);
             }
@@ -1644,7 +1636,7 @@ impl Cockpit {
                     )
                     .clicked()
                 {
-                    self.workspace = Workspace::Head(idx);
+                    self.open_workspace(Workspace::Head(idx));
                 }
             }
         });
@@ -5412,7 +5404,7 @@ impl eframe::App for Cockpit {
                                 if self.show_graphics {
                                     self.graphics_controls(ui);
                                 }
-                                self.body(ui);
+                                self.body(ui, self.workspace);
                             });
                     });
                 }

@@ -908,3 +908,7 @@ execution.
 Rendering a floating workspace now preserves a different workspace
 selected by its controls. Opening Activation Workflow from the Treasury
 panel keeps Overview selected after the Treasury panel finishes drawing.
+
+Spatial panels now receive their rendered workspace explicitly. Drawing
+a pinned panel no longer changes the cockpit's selected workspace, and
+navigation from a subsystem body uses the common workspace handler.
