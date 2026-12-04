@@ -888,3 +888,7 @@ measure click-driven transitions or displayed frames during capture.
 Treasury mode cards now use native egui buttons with wrapping labels.
 The controls participate in keyboard focus and use the same existing
 mode, suspension and supervised-activation handlers.
+
+A widget regression gives the same activation button keyboard focus and
+sends Enter through egui. It checks that the button emits a click without
+opening a native window or touching Treasury credentials.

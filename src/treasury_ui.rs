@@ -1266,13 +1266,7 @@ impl TreasuryWorkspace {
                 } else {
                     (mode.label(), mode.summary())
                 };
-                let button = egui::Button::new(RichText::new(label).monospace().strong().color(color))
-                    .selected(selected)
-                    .fill(if selected { Color32::from_rgb(24, 20, 42) } else { SURFACE })
-                    .stroke(Stroke::new(if selected { 1.4 } else { 0.8 }, color.gamma_multiply(0.65)))
-                    .wrap();
-                let width = ui.available_width().max(1.0);
-                let clicked = ui.add_sized([width, 28.0], button).clicked();
+                let clicked = treasury_mode_button(ui, label, color, selected).clicked();
                 ui.label(RichText::new(hint).small().color(MUTED));
                 if clicked {
                     if mode == OperationalMode::Suspended {
@@ -1884,6 +1878,62 @@ impl TreasuryWorkspace {
             }
         }
     }
+}
+
+fn treasury_mode_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    color: Color32,
+    selected: bool,
+) -> egui::Response {
+    let button = egui::Button::new(RichText::new(label).monospace().strong().color(color))
+        .selected(selected)
+        .fill(if selected {
+            Color32::from_rgb(24, 20, 42)
+        } else {
+            SURFACE
+        })
+        .stroke(Stroke::new(
+            if selected { 1.4 } else { 0.8 },
+            color.gamma_multiply(0.65),
+        ))
+        .wrap();
+    let width = ui.available_width().max(1.0);
+    ui.add_sized([width, 28.0], button)
+}
+
+#[test]
+fn treasury_mode_button_can_be_activated_by_keyboard() {
+    let ctx = egui::Context::default();
+    let mut clicked = false;
+    for events in [
+        vec![],
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    ] {
+        let first_pass = events.is_empty();
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = treasury_mode_button(ui, "ACTIVATION WORKFLOW", CYAN, false);
+                    if first_pass {
+                        response.request_focus();
+                    }
+                    clicked |= response.clicked();
+                });
+            },
+        );
+    }
+    assert!(clicked);
 }
 
 pub fn mode_color(mode: OperationalMode) -> Color32 {
