@@ -1035,3 +1035,16 @@ TrustStore for a valid record tied to that exact session fingerprint.
 An older valid record can still satisfy general readiness, but it
 cannot make a new run appear to have qualified. The trust regression
 checks that a valid bundle cannot satisfy another fingerprint.
+
+### Paper qualification smoke and Watchdog CI follow-up
+
+The Windows executable built from 3059e24 ran two public-paper sessions
+in one isolated profile. The longer run committed 11 cycles and recorded
+three verified fresh mark cycles. The single-tick run created no cycles
+and no evidence bundle, while the earlier bundle remained tied to its
+original session. SQLite quick_check returned ok.
+
+GitHub Windows run 47415252863 timed out while waiting for a replacement
+worker in the Watchdog restart-budget test. The fixture now allows
+additional startup and heartbeat time and checks the OS termination
+command result directly. Production Watchdog timings remain unchanged.

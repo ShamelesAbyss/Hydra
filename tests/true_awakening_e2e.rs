@@ -1483,7 +1483,7 @@ fn compiled_binary_subprocess_watchdog_kill_restart_and_budget_exhaustion() {
             "--max-launches",
             "5",
             "--watchdog-heartbeat-ms",
-            "4000",
+            "10000",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1493,7 +1493,7 @@ fn compiled_binary_subprocess_watchdog_kill_restart_and_budget_exhaustion() {
     let sup_pid = sup.id();
 
     let wait_worker = |seen_pids: &[u32]| -> u32 {
-        let dl = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(35);
         while std::time::Instant::now() < dl {
             if let Ok(resp) = EngineIpcClient::send_command(
                 &root,
@@ -1540,19 +1540,22 @@ fn compiled_binary_subprocess_watchdog_kill_restart_and_budget_exhaustion() {
 }
 
 fn kill_pid(pid: u32) {
-    if cfg!(windows) {
-        let _ = Command::new("taskkill")
+    let output = if cfg!(windows) {
+        Command::new("taskkill")
             .args(["/F", "/PID", &pid.to_string()])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .output()
     } else {
-        let _ = Command::new("kill")
+        Command::new("kill")
             .args(["-KILL", &pid.to_string()])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+            .output()
     }
+    .expect("run supervised worker termination command");
+    assert!(
+        output.status.success(),
+        "failed to terminate supervised worker {pid}: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }
