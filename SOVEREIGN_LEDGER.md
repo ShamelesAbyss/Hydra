@@ -1126,3 +1126,11 @@ The Windows candidate passed 605 desktop offline tests and opened a
 responsive WGPU cockpit in a clean profile. Versioned publication
 requires the exact-tag verification and packaging workflow. The native
 startup sample and remaining capture gaps are in TEST_RESULTS.md.
+
+### Testnet preparation resumes after wallet setup
+
+Awaken now keeps the initial Testnet research request pending when it
+opens Treasury for a missing wallet. After Treasury verifies the new
+wallet and discovers markets, research can start on the next cockpit
+update. Discovery still in progress or missing evidence keeps the
+request waiting. Failed discovery defers the research cycle.

@@ -380,15 +380,22 @@ enum ResearchDiscoveryStatus {
 }
 
 impl ResearchAfterDiscovery {
-    fn status(self, verifying: bool, verification_failed: bool) -> ResearchDiscoveryStatus {
+    fn status(
+        self,
+        verifying: bool,
+        verification_failed: bool,
+        venue_verified: bool,
+    ) -> ResearchDiscoveryStatus {
         if verifying {
             ResearchDiscoveryStatus::Waiting
         } else if verification_failed {
             ResearchDiscoveryStatus::RefreshFailed
-        } else {
+        } else if venue_verified {
             ResearchDiscoveryStatus::Ready {
                 reuse_saved: matches!(self, Self::InitialPreparation),
             }
+        } else {
+            ResearchDiscoveryStatus::Waiting
         }
     }
 }
@@ -399,15 +406,17 @@ fn preparation_research_waits_for_successful_market_discovery() {
     use ResearchDiscoveryStatus::{Ready, RefreshFailed, Waiting};
 
     for preparation in [InitialPreparation, RecurringPreparation] {
-        assert_eq!(preparation.status(true, false), Waiting);
-        assert_eq!(preparation.status(false, true), RefreshFailed);
+        assert_eq!(preparation.status(false, false, false), Waiting);
+        assert_eq!(preparation.status(true, false, false), Waiting);
+        assert_eq!(preparation.status(true, false, true), Waiting);
+        assert_eq!(preparation.status(false, true, false), RefreshFailed);
     }
     assert_eq!(
-        InitialPreparation.status(false, false),
+        InitialPreparation.status(false, false, true),
         Ready { reuse_saved: true }
     );
     assert_eq!(
-        RecurringPreparation.status(false, false),
+        RecurringPreparation.status(false, false, true),
         Ready { reuse_saved: false }
     );
 }
@@ -2376,6 +2385,7 @@ impl Cockpit {
                 waiting.status(
                     self.treasury.verifying(),
                     self.treasury.verification_error().is_some(),
+                    self.treasury.is_venue_verified(),
                 )
             },
         );
@@ -2906,7 +2916,11 @@ impl Cockpit {
             } else if self.auto_research_rx.is_some() {
                 ui.label("Hydra is checking strategies against historical market data.");
             } else if self.research_waiting_for_discovery.is_some() {
-                ui.label("Hydra is refreshing wallet and market data before starting research.");
+                if self.treasury.is_wallet_configured() {
+                    ui.label("Hydra is waiting for verified wallet and market data before starting research.");
+                } else {
+                    ui.label("Finish wallet setup in Treasury. Hydra will start research after verification.");
+                }
             } else if let Some(next_cycle) = self.next_preparation_cycle {
                 if self.last_resource_snap.as_ref().is_some_and(|snapshot| snapshot.throttle.pause_background_research) {
                     ui.label("Research is waiting for system load to fall.");
@@ -3148,6 +3162,13 @@ impl Cockpit {
                     self.next_paper_preparation_cycle = Some(next_cycle);
                     if !can_start_click {
                         if !self.treasury.is_wallet_configured() {
+                            if self.selected_network.is_testnet()
+                                && self.treasury.selected_strategy_config_path().is_none()
+                            {
+                                self.research_waiting_for_discovery =
+                                    Some(ResearchAfterDiscovery::InitialPreparation);
+                                self.next_preparation_cycle = Some(Instant::now());
+                            }
                             self.open_workspace(Workspace::Treasury);
                         } else if !self.treasury.is_venue_verified() {
                             self.treasury.trigger_active_wallet_discovery(ui.ctx());
