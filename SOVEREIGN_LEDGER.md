@@ -974,3 +974,7 @@ Automated selection skips symbols with resting orders. The proof checks
 the venue order list again before entry and before accepting cleanup.
 This covers pending entries as well as the separate protective-stop
 checks.
+
+A controlled acceptance case now presents a flat Testnet symbol with a
+resting entry. It checks that the proof refuses to start, the fill count
+does not change, and the existing order remains intact.

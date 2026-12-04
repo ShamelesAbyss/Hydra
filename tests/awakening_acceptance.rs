@@ -1196,7 +1196,7 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
             requested_max_notional_usd: 25.0,
             trust_fingerprint: "tn-existing-stop".into(),
         },
-        tn_venue,
+        tn_venue.clone(),
         &tmp.path().join("tn_existing_stop_work"),
         &fail_trust,
         None,
@@ -1210,6 +1210,47 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
     assert_eq!(state.fills.len(), fill_count);
     assert_eq!(state.stops.len(), 1);
     drop(state);
+
+    // A resting entry can fill later even when the starting position is flat.
+    {
+        let mut state = tn_state.lock().unwrap();
+        state.stops.clear();
+        state.open_orders.push(ExchangeOrderSnapshot {
+            source: hydra::ledger::EvidenceSource::RestSnapshot,
+            cloid: None,
+            exchange_oid: 9001,
+            symbol: "BTC".into(),
+            side: Side::Long,
+            state: hydra::execution_recovery::OrderLifecycleState::Acknowledged,
+            filled_qty: Decimal::ZERO,
+            avg_fill_px: None,
+            observed_at_ms: now_ms,
+        });
+    }
+    let existing_order_error = run_testnet_scenario(
+        &TestnetScenarioParams {
+            account: TEST_ACCOUNT.into(),
+            signer: TEST_SIGNER.into(),
+            symbol: "BTC".into(),
+            requested_max_notional_usd: 25.0,
+            trust_fingerprint: "tn-existing-entry".into(),
+        },
+        tn_venue,
+        &tmp.path().join("tn_existing_entry_work"),
+        &fail_trust,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(existing_order_error
+        .to_string()
+        .contains("already has a resting order"));
+    {
+        let state = tn_state.lock().unwrap();
+        assert_eq!(state.fills.len(), fill_count);
+        assert_eq!(state.open_orders.len(), 1);
+        assert_eq!(state.open_orders[0].exchange_oid, 9001);
+    }
 
     // 3. Recovery: empty `open_exchange_orders` NEVER clears unresolved `'submitted'` intent without fill/status
     let rec_db = Storage::open(tmp.path().join("recovery.db")).unwrap();
