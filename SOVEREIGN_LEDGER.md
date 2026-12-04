@@ -347,6 +347,11 @@ is in flight, its completion triggers a read of the latest selection. Frame
 diagnostics include the longest UI build in the sample to expose brief stalls
 that can disappear from the 95th percentile.
 
+A visible cockpit now keeps its configured frame cadence when another
+window takes keyboard focus, including during preview capture. Minimized
+windows retain the low-rate repaint budget. Frame diagnostics sample
+non-minimized windows so capture can be measured without stealing focus.
+
 ### Research qualification reporting
 
 The engine worker owns recurring shadow research while a supervised grant is

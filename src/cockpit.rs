@@ -518,11 +518,11 @@ fn cockpit_waits_for_worker_recovery_and_protection() {
     assert!(worker_activation_hold(&state, 1_000).is_some());
 }
 
-fn cockpit_repaint_period(reduced_motion: bool, foreground: bool, target_fps: u32) -> Duration {
+fn cockpit_repaint_period(reduced_motion: bool, minimized: bool, target_fps: u32) -> Duration {
     if reduced_motion {
         return Duration::from_secs(1);
     }
-    let target_fps = if foreground { target_fps } else { 15 };
+    let target_fps = if minimized { 15 } else { target_fps };
     Duration::from_secs_f64(1.0 / f64::from(target_fps))
 }
 
@@ -550,7 +550,7 @@ fn cockpit_repaint_delay(period: Duration, elapsed: Duration, predicted_dt: f32)
 
 #[test]
 fn cockpit_repaint_delay_preserves_remaining_budget_after_egui_prediction() {
-    let period = cockpit_repaint_period(false, true, 60);
+    let period = cockpit_repaint_period(false, false, 60);
     let elapsed = Duration::from_millis(3);
     let predicted_dt = 1.0 / 60.0;
     let prediction = Duration::from_secs_f32(predicted_dt);
@@ -563,13 +563,13 @@ fn cockpit_repaint_delay_preserves_remaining_budget_after_egui_prediction() {
 }
 
 #[test]
-fn cockpit_repaint_budget_keeps_background_work_off_the_foreground_cadence() {
+fn cockpit_repaint_budget_preserves_visible_cadence_and_throttles_minimized_windows() {
     assert_eq!(
-        cockpit_repaint_period(false, true, 60),
+        cockpit_repaint_period(false, false, 60),
         Duration::from_secs_f64(1.0 / 60.0)
     );
     assert_eq!(
-        cockpit_repaint_period(false, false, 144),
+        cockpit_repaint_period(false, true, 144),
         Duration::from_secs_f64(1.0 / 15.0)
     );
     assert_eq!(
@@ -604,7 +604,7 @@ fn entry_hold_explanation(reason: &str) -> &str {
 
 pub struct Cockpit {
     started: Instant,
-    foreground: bool,
+    minimized: bool,
     last_frame: Option<Instant>,
     last_frame_number: Option<u64>,
     frame_stats: crate::leviathan_state::FrameStats,
@@ -884,7 +884,7 @@ impl Cockpit {
         research.set_db_path(path.clone());
         let mut app = Self {
             started: Instant::now(),
-            foreground: false,
+            minimized: false,
             last_frame: None,
             last_frame_number: None,
             frame_stats: crate::leviathan_state::FrameStats::default(),
@@ -4980,16 +4980,17 @@ impl eframe::App for Cockpit {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         let frame_number = ui.ctx().cumulative_frame_nr();
-        let foreground =
-            ui.input(|input| input.focused && input.viewport().minimized != Some(true));
-        if self.foreground != foreground {
-            self.foreground = foreground;
+        // Keyboard focus may belong to a capture tool or a neighboring window
+        // while the cockpit still needs to animate at its configured pace.
+        let minimized = ui.input(|input| input.viewport().minimized == Some(true));
+        if self.minimized != minimized {
+            self.minimized = minimized;
             self.last_frame = None;
             self.frame_stats.clear();
             self.displayed_frame_summary = None;
         }
         let new_frame = self.last_frame_number.replace(frame_number) != Some(frame_number);
-        let cadence = if new_frame && foreground {
+        let cadence = if new_frame && !minimized {
             self.last_frame
                 .replace(frame_start)
                 .map(|last| frame_start.saturating_duration_since(last))
@@ -5582,7 +5583,7 @@ impl eframe::App for Cockpit {
                     });
             }
         }
-        let period = cockpit_repaint_period(self.reduced_motion, foreground, effective_fps);
+        let period = cockpit_repaint_period(self.reduced_motion, minimized, effective_fps);
         let elapsed = frame_start.elapsed();
         let predicted = ui.input(|input| input.predicted_dt);
         ui.ctx()
