@@ -1805,7 +1805,7 @@ impl Cockpit {
     }
 
     fn start_autonomous_research(&mut self, ctx: &egui::Context, reuse_saved: bool, shadow: bool) {
-        if self.auto_research_rx.is_some() {
+        if self.auto_research_rx.is_some() || self.supervised_session_active() {
             return;
         }
         let net = self.selected_network;
@@ -2082,6 +2082,9 @@ impl Cockpit {
             self.switch_network(self.treasury.active_network());
         }
         if let Some(job) = self.auto_research_rx.as_ref() {
+            if self.supervised_session_active() {
+                job.cancel.store(true, Ordering::SeqCst);
+            }
             let current_scope = job.generation == self.engine_ipc_network_generation
                 && !job.cancel.load(Ordering::SeqCst);
             let res = match job.receiver.try_recv() {
@@ -2254,6 +2257,12 @@ impl Cockpit {
                 .profile()
                 .is_some_and(|profile| profile.wallet_authorized && profile.risk_acknowledged)
             && !self.treasury.is_suspended()
+    }
+
+    fn supervised_session_active(&self) -> bool {
+        self.engine_ipc_state
+            .as_ref()
+            .is_some_and(|state| state.pilot_active)
     }
 
     fn strategy_scope_in_use(&self) -> bool {
@@ -3167,12 +3176,17 @@ impl Cockpit {
             // Testnet preparation and supervised worker controls.
             ui.horizontal_wrapped(|ui| {
                 let res_busy = self.auto_research_rx.is_some();
+                let supervised = self.supervised_session_active();
                 if self.selected_network.is_testnet() && ui
                     .add_enabled(
-                        !res_busy,
+                        !res_busy && !supervised,
                         egui::Button::new("Run Autonomous Research & Qualification"),
                     )
-                    .on_disabled_hover_text("Research is already running. Check Active Tasks for progress.")
+                    .on_disabled_hover_text(if supervised {
+                        "The supervised worker runs research within the approved market scope."
+                    } else {
+                        "Research is already running. Check Active Tasks for progress."
+                    })
                 .clicked()
                 {
                     self.start_autonomous_research(ui.ctx(), false, self.strategy_scope_in_use());

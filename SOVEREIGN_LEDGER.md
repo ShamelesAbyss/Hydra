@@ -927,3 +927,10 @@ visibility predicate used by approval handling without installing anything.
 Spatial panel bodies now recheck their open and expanded state after
 header controls run. An Evolution handoff cannot start from a panel
 that the owner closed or collapsed earlier in the same UI frame.
+
+### Supervised research ownership
+
+Once a supervised session is active, the cockpit cancels any remaining
+preparation research and disables starting a second cockpit research job.
+The supervised worker continues shadow research through its approved
+market scope.
