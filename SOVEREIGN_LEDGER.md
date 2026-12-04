@@ -938,3 +938,8 @@ market scope.
 During an active supervised session, preparation displays worker research
 ownership and the latest worker research message from authenticated IPC.
 The dormant cockpit countdown no longer appears as the active schedule.
+
+If the supervised worker interrupts a research job after an engine tick
+uses its time budget, it reports the reason through authenticated IPC.
+The cockpit can show why research paused while the engine prioritizes
+position management. The worker emits the message once per interruption.

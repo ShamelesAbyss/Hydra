@@ -654,14 +654,28 @@ pub async fn run_headless_engine_worker_with_venues(
                     let _ = job.join();
                 }
             }
+            let slow_tick = status.tick_latency_ms >= poll_ms;
             let action = research_schedule.poll(
                 tokio::time::Instant::now(),
                 active_grant.as_ref().map(|grant| grant.session_id()),
-                status.tick_latency_ms >= poll_ms,
+                slow_tick,
                 research_job.is_some(),
             );
             if action == ShadowResearchAction::Cancel {
-                research_cancel.store(true, Ordering::Relaxed);
+                let already_cancelled = research_cancel.swap(true, Ordering::Relaxed);
+                if !already_cancelled
+                    && slow_tick
+                    && active_grant.is_some()
+                    && research_job.is_some()
+                {
+                    authority.record_decision(crate::engine_ipc::DecisionExplanation {
+                        timestamp_ms: Utc::now().timestamp_millis(),
+                        symbol: String::new(),
+                        strategy: "Shadow research".into(),
+                        outcome: "Research paused".into(),
+                        reason: "An engine tick used its full time budget. Hydra paused research to prioritize position management.".into(),
+                    });
+                }
             }
             if let Some(grant) = active_grant.filter(|_| action == ShadowResearchAction::Start) {
                 let session = grant.session_id().to_owned();
