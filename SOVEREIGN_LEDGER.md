@@ -1060,3 +1060,10 @@ window without an exchange connection.
 The Windows restart-budget integration test now checks that each
 replacement reports OBSERVATION with no active grant. A renewal request
 using a prior session identifier is refused through authenticated IPC.
+
+### Startup approval is cleared when the observed worker changes
+
+Pending activation now remembers the first healthy supervised worker it
+observes. If a later status response identifies a different worker
+before activation is submitted, the cockpit clears the pending approval
+and asks the owner to review the session again.

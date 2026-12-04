@@ -435,6 +435,16 @@ fn load_verified_research_config(
     Ok(Box::new(config))
 }
 
+struct PendingActivation {
+    network: crate::treasury::TradingNetwork,
+    limits: crate::live_gate::MonitoredPilotLimits,
+    consent: String,
+    expected_strategy: String,
+    expected_risk: String,
+    deadline: Instant,
+    worker_pid: Option<u32>,
+}
+
 struct BoundaryProposal {
     wallet: String,
     discovery_at: String,
@@ -651,14 +661,7 @@ pub struct Cockpit {
     auto_testnet_proof_note: Option<String>,
     auto_public_paper_rx: Option<Receiver<Result<String, String>>>,
     auto_public_paper_note: Option<String>,
-    pending_auto_activate: Option<(
-        crate::treasury::TradingNetwork,
-        crate::live_gate::MonitoredPilotLimits,
-        String,
-        String,
-        String,
-        Instant,
-    )>,
+    pending_auto_activate: Option<PendingActivation>,
     boundaries_proposed_for_wallet: Option<BoundaryProposal>,
     owner_pause_reason: String,
     pilot_max_capital_usd: String,
@@ -2368,6 +2371,18 @@ impl Cockpit {
                 match msg.result {
                     Ok(resp) => {
                         let sup_ready = resp.supervisor_pid.is_some() && resp.supervisor_alive;
+                        if resp.ok && sup_ready {
+                            if let Some(pending) = &mut self.pending_auto_activate {
+                                let observed_pid = pending.worker_pid.get_or_insert(resp.pid);
+                                if *observed_pid != resp.pid {
+                                    self.pending_auto_activate = None;
+                                    self.pilot_approved_scope = None;
+                                    self.engine_ipc_notice = Some(
+                                        "The worker was replaced during startup. Review and approve the session again.".into(),
+                                    );
+                                }
+                            }
+                        }
                         let activation_hold =
                             worker_activation_hold(&resp, chrono::Utc::now().timestamp_millis());
                         let first_tick_pending = resp.engine_ticks == 0
@@ -2378,14 +2393,14 @@ impl Cockpit {
                         let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
                         if sup_ready && !first_tick_pending && !self.treasury.verifying() {
-                            if let Some((
-                                net,
+                            if let Some(PendingActivation {
+                                network: net,
                                 limits,
                                 consent,
                                 expected_strategy,
                                 expected_risk,
-                                _,
-                            )) = self.pending_auto_activate.take()
+                                ..
+                            }) = self.pending_auto_activate.take()
                             {
                                 if activation_hold.is_none()
                                     && net == self.selected_network
@@ -2438,7 +2453,7 @@ impl Cockpit {
         if self
             .pending_auto_activate
             .as_ref()
-            .is_some_and(|pending| now >= pending.5)
+            .is_some_and(|pending| now >= pending.deadline)
         {
             self.pending_auto_activate = None;
             self.engine_ipc_notice = Some("The supervised worker did not become ready within 90 seconds. Check the worker and review the session limits before retrying.".into());
@@ -3103,7 +3118,15 @@ impl Cockpit {
                         if sup_ready {
                             self.send_activation_command(self.selected_network, lim, consent, approved_config, approved_risk);
                         } else {
-                            self.pending_auto_activate = Some((self.selected_network, lim, consent, approved_config, approved_risk, Instant::now() + Duration::from_secs(90)));
+                            self.pending_auto_activate = Some(PendingActivation {
+                                network: self.selected_network,
+                                limits: lim,
+                                consent,
+                                expected_strategy: approved_config,
+                                expected_risk: approved_risk,
+                                deadline: Instant::now() + Duration::from_secs(90),
+                                worker_pid: None,
+                            });
                             self.spawn_supervised_engine_worker(true);
                         }
                     }
