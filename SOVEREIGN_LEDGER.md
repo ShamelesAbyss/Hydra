@@ -696,12 +696,18 @@ were outside this check.
 
 ### Background cockpit rendering budget
 
-The native cockpit schedules periodic animated redraws at a 15 Hz target while
-unfocused or minimized. Input and completed worker results can still request an
-immediate repaint. Focus changes clear the foreground timing sample window so
-background cadence does not drive adaptive graphics quality. Foreground cadence
-targets and the reduced-motion setting retain their existing behavior.
-Comparative Windows frame timings during capture remain pending.
+The initial 15 Hz background budget applied to both unfocused and minimized
+windows. Commit `dee0943` preserves the configured cadence until the window
+is minimized, including when a preview tool takes keyboard focus. Input
+and completed workers can still request immediate repaints.
+
+Clean Windows profiles running the dev-profile WGPU cockpit at a 60 Hz
+target produced three 120-update startup samples on the RTX 4070 Laptop
+GPU. Overview had a 17.56 ms 95th-percentile update interval and a 55.12 ms
+maximum. Two Treasury launches had 17.55–17.70 ms 95th-percentile intervals
+and 70.58–176.44 ms maxima. The longest measured UI build was 3.94 ms.
+These samples measure native UI update intervals. Encoded preview frame
+delivery and the cause of the remaining gaps are still open.
 
 ### WGPU render targets during layout animation
 
