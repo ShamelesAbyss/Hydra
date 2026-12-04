@@ -993,3 +993,12 @@ flat-position and no-resting-orders results separately.
 A controlled acceptance case now leaves a resting order immediately
 after the proof closes its position. It verifies that Hydra refuses
 qualification even though the position is flat.
+
+### Published v2.2.5 artifacts reverified
+
+All four public packages under the v2.2.5 tag matched the release
+manifest and SHA-256 checksum file. The manifest identified the tagged
+commit. The Windows portable ZIP passed its CRC check, contained the
+same executable as the standalone download, and preserved the tagged
+README and memorial rule. These checks downloaded the published bytes
+without running the package.
