@@ -986,3 +986,6 @@ TrustStore requires that affirmative check before accepting proof.
 Older reports still deserialize for review, with the missing check
 defaulting to false. The fixture verifies that matching fills alone
 cannot compensate for the missing check.
+
+Both cockpit Testnet proof routes and the task list now report the
+flat-position and no-resting-orders results separately.

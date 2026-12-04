@@ -1770,7 +1770,7 @@ impl TreasuryWorkspace {
                     })?;
                     if report.scenario_passed {
                         Ok(format!(
-                            "Testnet PASSED in TrustStore ({}): equity=${:.2}, entry={}, stop_readback={}, replace={}, restart_reconcile={}, close={}, residual_zero={}",
+                            "Testnet PASSED in TrustStore ({}): equity=${:.2}, entry={}, stop_readback={}, replace={}, restart_reconcile={}, close={}, position flat={}, no resting orders={}",
                             report.symbol,
                             report.equity_usd,
                             report.entry_fill_verified,
@@ -1779,6 +1779,7 @@ impl TreasuryWorkspace {
                             report.restart_reconciliation_verified,
                             report.close_verified,
                             report.zero_residual_exposure,
+                            report.zero_residual_orders,
                         ))
                     } else {
                         anyhow::bail!(

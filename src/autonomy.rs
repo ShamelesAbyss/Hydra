@@ -1004,8 +1004,8 @@ pub fn run_auto_testnet_qualification(
         t.finish(
             report.scenario_passed,
             format!(
-                "Testnet functional proof passed={} zero_residual={}",
-                report.scenario_passed, report.zero_residual_exposure
+                "Testnet functional proof passed={} position flat={} no resting orders={}",
+                report.scenario_passed, report.zero_residual_exposure, report.zero_residual_orders
             ),
         );
     }

@@ -2016,12 +2016,13 @@ impl Cockpit {
                         Some(&handle),
                     )?;
                     Ok(format!(
-                        "Testnet proof passed={} ({}, equity=${:.2}, stop={}, residual_zero={})",
+                        "Testnet proof passed={} ({}, equity=${:.2}, stop verified={}, position flat={}, no resting orders={})",
                         rep.scenario_passed,
                         rep.symbol,
                         rep.equity_usd,
                         rep.stop_readback_verified,
-                        rep.zero_residual_exposure
+                        rep.zero_residual_exposure,
+                        rep.zero_residual_orders
                     ))
                 })()
                 .map_err(|e| {
