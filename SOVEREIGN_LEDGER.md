@@ -1080,3 +1080,11 @@ tests passed in an isolated Windows profile. The run covers IPC
 destination binding, restart-budget exhaustion, stale lease refusal,
 authorization denials, protection, and settlement in controlled
 transports. It does not provide funded GUI or exchange evidence.
+
+### Release workflow checks the packaged paper worker
+
+The Windows release job now invokes the staged standalone executable
+against an isolated offline demo. Packaging requires a session-kind
+refusal and an identical session record afterward. The exact workflow
+step passed locally with debug binaries. A tagged run will exercise
+the same step with release binaries.
