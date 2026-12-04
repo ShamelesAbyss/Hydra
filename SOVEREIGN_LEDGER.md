@@ -892,3 +892,13 @@ mode, suspension and supervised-activation handlers.
 A widget regression gives the same activation button keyboard focus and
 sends Enter through egui. It checks that the button emits a click without
 opening a native window or touching Treasury credentials.
+
+### Current Windows activation and settlement regression
+
+All 12 tests in awakening_acceptance, sovereign_autonomy_e2e and
+true_awakening_e2e passed on d9a0e6b in a temporary Windows profile.
+The run exercised supervised activation and scope refusal, protective
+execution and settlement, COGNITION learning, controlled close, and
+Watchdog restart-budget exhaustion. It used controlled exchange
+transports and did not connect a funded wallet or certify exchange
+execution.
