@@ -1340,7 +1340,7 @@ impl Cockpit {
                                     }
                                 });
                             });
-                            if !pan.collapsed {
+                            if !pan.collapsed && self.spatial.panel_body_is_open(pan.id) {
                                 ui.separator();
                                 egui::ScrollArea::both()
                                     .id_salt(("spatial-scroll", pan.id))

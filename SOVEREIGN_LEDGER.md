@@ -923,3 +923,7 @@ revokes the pending approval. Classic mode still follows the active tab.
 The spatial visibility regression covers a pinned Evolution panel across
 workspace selection, collapse, reopen, and close. It exercises the same
 visibility predicate used by approval handling without installing anything.
+
+Spatial panel bodies now recheck their open and expanded state after
+header controls run. An Evolution handoff cannot start from a panel
+that the owner closed or collapsed earlier in the same UI frame.
