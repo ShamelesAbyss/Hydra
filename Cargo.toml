@@ -1,6 +1,6 @@
 [package]
 name = "hydra"
-version = "2.2.8"
+version = "2.2.9"
 edition = "2021"
 authors = ["Emergent Labs"]
 description = "HYDRA — Project Leviathan: native Hyperliquid trading engine"

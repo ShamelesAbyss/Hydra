@@ -1,4 +1,25 @@
-# v2.2.8 | OPERATIONAL RELIABILITY
+# v2.2.9 | COCKPIT AND SUPERVISION
+
+- A visible cockpit retains its configured frame cadence when a capture tool or
+  another application takes keyboard focus. Minimized windows still use a
+  lower repaint rate. The history worker checks missing sources and computes
+  telemetry comparisons off the render thread.
+- The cockpit clears stale history after a source change, including a switch
+  made while a read is already underway.
+- Queued activation is tied to the reviewed supervisor worker. Watchdog
+  replacements start in observation and refuse renewals for earlier sessions.
+- Testnet proof requires confirmed flatness and empty resting-order state
+  before qualification. The standalone public-paper worker rejects offline
+  demo and historical replay sessions. A completed paper run is verified
+  against its own session fingerprint.
+- Windows CI exercises the packaged paper worker and retains the optimized
+  cockpit executable and checksum for exact-commit verification.
+
+This maintenance release preserves explicit operator approval and the existing
+execution safeguards. Funded Windows activation, exchange-backed Testnet
+execution and sustained preview capture remain open verification items.
+
+## v2.2.8 | OPERATIONAL RELIABILITY
 
 - Evolution prepares updates in a background worker and rechecks maintenance
   readiness before starting the handoff. Leaving the workspace cancels the

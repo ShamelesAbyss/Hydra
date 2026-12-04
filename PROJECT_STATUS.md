@@ -1,5 +1,10 @@
 # HYDRA — Project Leviathan engineering handoff
 
+Version 2.2.9 integrates the visible cockpit cadence fix, worker-bound
+activation, Testnet cleanup checks and packaged public-paper validation.
+See [release verification](TEST_RESULTS.md) for the evidence scope.
+Funded GUI activation and exchange-backed Testnet execution remain open.
+
 The published v2.2.8 release advances update recovery, frame diagnostics
 and Testnet wallet isolation. The four public package hashes match the
 Evolution manifest.
@@ -19,7 +24,7 @@ owner authorization.
 See the [Sovereign ledger](SOVEREIGN_LEDGER.md) for activation gate
 coverage and the remaining automation and validation work.
 
-## Recovery identity
+## Historical v2.0.1 recovery identity
 
 - Version and current public release tag: **v2.0.1** (`v2.0.1 | THE AWAKENING — RESTRICTED MONITORED MAINNET PILOT (LOCKED QUALIFICATION BUILD)`) on `main` (supersedes unpublished tag `v2.0.0` at `e1b5144d5b231d8b1b834c3ea87200025bf321fb` after fixing the Linux-only `account_stream` test poll race).
 - Exact release commit: `git rev-parse v2.0.1^{commit}`.

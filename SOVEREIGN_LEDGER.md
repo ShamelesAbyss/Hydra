@@ -1119,3 +1119,10 @@ stages the optimized cockpit executable and a SHA-256 checksum as a
 seven-day Actions artifact. A local run of the staging block confirmed
 that the staged copy and checksum match the optimized input binary.
 This makes exact-commit runtime verification possible before tagging.
+
+### v2.2.9 maintenance release candidate
+
+The Windows candidate passed 605 desktop offline tests and opened a
+responsive WGPU cockpit in a clean profile. Versioned publication
+requires the exact-tag verification and packaging workflow. The native
+startup sample and remaining capture gaps are in TEST_RESULTS.md.

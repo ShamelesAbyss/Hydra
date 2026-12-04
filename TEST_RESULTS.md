@@ -1,5 +1,12 @@
 # Release verification
 
+The Windows v2.2.9 candidate passed 605 offline desktop all-targets tests.
+Its dev-profile WGPU cockpit opened a responsive window in a clean
+profile. At a 60 Hz target, 120 startup updates measured 17.07 ms median,
+17.59 ms at the 95th percentile and 123.33 ms maximum. The maximum
+measured UI build was 3.77 ms. Sustained preview capture and funded
+activation remain open. Final artifact evidence comes from the exact tag.
+
 The v2.2.8 release passed all five exact-tag CI jobs. The isolated desktop
 all-targets run passed 589 tests and the isolated headless run passed 538.
 Independent downloads of all four packages matched their SHA-256 checksums

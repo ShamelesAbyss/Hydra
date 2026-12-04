@@ -2,6 +2,11 @@
 
 ## Current development on main
 
+Version 2.2.9 adds a focus-independent cadence for visible cockpit windows,
+worker identity checks at activation dispatch, and release smoke coverage
+of the standalone public-paper command. The existing functional and
+evidence blockers below still apply.
+
 All 597 Windows desktop all-targets tests passed on `7fa6a59` in a
 temporary profile. A separate native startup in that build reached a
 responsive WGPU cockpit window with spatial mode and reduced motion.

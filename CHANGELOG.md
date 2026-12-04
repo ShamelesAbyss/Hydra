@@ -1,3 +1,11 @@
+## 2.2.9 — Cockpit and Supervision
+
+- Preserved visible-window animation cadence when keyboard focus moves.
+- Moved history comparisons to the telemetry worker and handled in-flight source changes.
+- Bound queued activation to the reviewed worker and exercised restart behavior.
+- Tightened Testnet cleanup evidence and standalone paper-session provenance.
+- Added an optimized Windows CI artifact and a packaged-worker smoke check.
+
 ## 2.2.8 — Operational Reliability
 
 - Moved Evolution update preparation off the render thread and verified
