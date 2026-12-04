@@ -60,7 +60,13 @@ enum Workspace {
     BlackBox,
     Source,
 }
-type SnapshotResponse = (PathBuf, Result<TelemetrySnapshot, String>);
+type SnapshotRead = (Arc<TelemetrySnapshot>, [String; 7]);
+
+struct SnapshotResponse {
+    path: PathBuf,
+    source_missing: bool,
+    result: Result<SnapshotRead, String>,
+}
 
 struct SynapsePollResult {
     public_session: Option<crate::paper_store::PaperSessionSummary>,
@@ -696,6 +702,8 @@ pub struct Cockpit {
     requests: SyncSender<PathBuf>,
     responses: Receiver<SnapshotResponse>,
     snapshot: Option<Arc<TelemetrySnapshot>>,
+    snapshot_fingerprints: Option<[String; 7]>,
+    source_missing: bool,
     error: Option<String>,
     loading: bool,
     paused: bool,
@@ -783,8 +791,20 @@ impl Cockpit {
             .spawn(move || {
                 while let Ok(path) = rx.recv() {
                     let result = telemetry::load_snapshot(&path, 256)
+                        .map(|snapshot| {
+                            let fingerprints = fingerprints(&snapshot);
+                            (Arc::new(snapshot), fingerprints)
+                        })
                         .map_err(|e| telemetry::redact_diagnostic(&format!("{e:#}")));
-                    if tx.send((path, result)).is_err() {
+                    let source_missing = result.is_err() && matches!(path.try_exists(), Ok(false));
+                    if tx
+                        .send(SnapshotResponse {
+                            path,
+                            source_missing,
+                            result,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                     ctx.request_repaint();
@@ -966,6 +986,8 @@ impl Cockpit {
             requests,
             responses,
             snapshot: None,
+            snapshot_fingerprints: None,
+            source_missing: false,
             error: None,
             loading: false,
             paused: false,
@@ -988,25 +1010,26 @@ impl Cockpit {
         }
     }
     fn receive(&mut self) {
-        while let Ok((path, result)) = self.responses.try_recv() {
-            if path != self.active_path {
+        while let Ok(response) = self.responses.try_recv() {
+            if response.path != self.active_path {
                 continue;
             }
             self.loading = false;
-            match result {
-                Ok(snapshot) => {
-                    if let Some(previous) = &self.snapshot {
-                        let before = fingerprints(previous);
-                        let after = fingerprints(&snapshot);
-                        for i in 0..7 {
-                            if before[i] != after[i] {
-                                self.changed_at[i] = Some(Instant::now());
+            self.source_missing = response.source_missing;
+            match response.result {
+                Ok((snapshot, fingerprints)) => {
+                    let received_at = Instant::now();
+                    if let Some(previous) = self.snapshot_fingerprints.as_ref() {
+                        for (i, (before, after)) in previous.iter().zip(&fingerprints).enumerate() {
+                            if before != after {
+                                self.changed_at[i] = Some(received_at);
                             }
                         }
                     }
-                    self.snapshot = Some(Arc::new(snapshot));
+                    self.snapshot_fingerprints = Some(fingerprints);
+                    self.snapshot = Some(snapshot);
                     self.error = None;
-                    self.last_received = Some(Instant::now());
+                    self.last_received = Some(received_at);
                 }
                 Err(error) => self.error = Some(error),
             }
@@ -1021,6 +1044,8 @@ impl Cockpit {
                 if path != self.active_path {
                     self.active_path = path;
                     self.snapshot = None;
+                    self.snapshot_fingerprints = None;
+                    self.source_missing = false;
                     self.error = None;
                     self.last_received = None;
                 }
@@ -1496,14 +1521,14 @@ impl Cockpit {
             );
             ui.label("No credentials are requested. Recorded data is displayed only after a successful, consistent read.");
             ui.add_space(12.0);
-            if !std::path::Path::new(&self.database_input).exists() {
+            if self.source_missing
+                && self.active_path == std::path::Path::new(self.database_input.trim())
+            {
                 ui.label("First launch? Initialize empty local history at the path above. Trading remains disabled.");
                 if ui.button("Initialize empty local history").clicked() {
-                    match crate::local_setup::initialize_history(std::path::Path::new(
-                        &self.database_input,
-                    )) {
+                    match crate::local_setup::initialize_history(&self.active_path) {
                         Ok(()) => {
-                            self.active_path = PathBuf::from(&self.database_input);
+                            self.source_missing = false;
                             self.error = None;
                             self.refresh();
                         }
@@ -1700,6 +1725,11 @@ impl Cockpit {
             .engine_ipc_root
             .join(format!("hydra_{}.db", net.slug()));
         self.active_path = net_db.clone();
+        self.snapshot = None;
+        self.snapshot_fingerprints = None;
+        self.source_missing = false;
+        self.last_received = None;
+        self.error = None;
         self.database_input = net_db.display().to_string();
         if let Ok(mut g) = self.host_targets.lock() {
             *g = (self.engine_ipc_root.clone(), net_db);

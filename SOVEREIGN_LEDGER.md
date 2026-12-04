@@ -340,6 +340,12 @@ by 1440. The published v2.2.6 packages passed exact-tag CI and all four package
 hashes matched the Evolution manifest. The standalone reported the expected
 version. Comparative Windows frame pacing is still open.
 
+The history worker now prepares telemetry fingerprints before handing snapshots to
+the cockpit and resolves missing sources outside the render loop. Selecting a
+different history source or network clears the previous source state. Frame
+diagnostics include the longest UI build in the sample to expose brief stalls
+that can disappear from the 95th percentile.
+
 ### Research qualification reporting
 
 The engine worker owns recurring shadow research while a supervised grant is

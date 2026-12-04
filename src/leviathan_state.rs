@@ -145,6 +145,7 @@ pub struct FrameSummary {
     pub cadence_max_ms: f64,
     pub ui_build_p50_ms: f64,
     pub ui_build_p95_ms: f64,
+    pub ui_build_max_ms: f64,
     /// Median cadence converted to an observed UI update rate, not GPU timing.
     pub median_updates_per_second: f64,
     /// Count across elapsed sample time, so short bursts do not hide idle gaps.
@@ -234,6 +235,7 @@ impl FrameStats {
             cadence_max_ms: percentile(&cadence, 100),
             ui_build_p50_ms: percentile(&build, 50),
             ui_build_p95_ms: percentile(&build, 95),
+            ui_build_max_ms: percentile(&build, 100),
             median_updates_per_second: 1000.0 / median,
             observed_updates_per_second: 1000.0 * self.samples.len() as f64
                 / cadence.iter().sum::<f64>(),
