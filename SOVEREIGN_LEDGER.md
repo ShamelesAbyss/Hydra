@@ -1093,3 +1093,11 @@ The same standalone worker smoke script now runs on main and pull
 requests against the optimized Windows cockpit. The tagged release
 workflow reuses it against the staged package. A local run verified the
 extracted script against Windows debug executables.
+
+### Windows CI preserves the verified standalone executable
+
+Once the main-branch Windows desktop job passes its worker check, it
+stages the optimized cockpit executable and a SHA-256 checksum as a
+seven-day Actions artifact. A local run of the staging block confirmed
+that the staged copy and checksum match the optimized input binary.
+This makes exact-commit runtime verification possible before tagging.

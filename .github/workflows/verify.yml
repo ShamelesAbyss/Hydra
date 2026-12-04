@@ -19,6 +19,24 @@ jobs:
         shell: pwsh
         timeout-minutes: 3
         run: ./.github/scripts/verify-paper-worker.ps1 -CliPath target/debug/hydra.exe -StandalonePath target/release/hydra-cockpit.exe
+      - name: Stage Windows cockpit verification artifact
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'ci-windows-cockpit'
+          $name = 'HYDRA-Leviathan-Windows-x64.exe'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item 'target/release/hydra-cockpit.exe' "$out/$name"
+          $hash = (Get-FileHash -LiteralPath "$out/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath "$out/SHA256SUMS.txt" -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: windows-cockpit-verification
+          path: ci-windows-cockpit/
+          if-no-files-found: error
+          retention-days: 7
   build:
     strategy:
       fail-fast: false
