@@ -220,6 +220,12 @@ pub async fn run_testnet_scenario(
         c.min_notional_usd
     );
 
+    let baseline_orders = venue.open_exchange_orders().await?;
+    ensure!(
+        !baseline_orders.iter().any(|order| order.symbol.eq_ignore_ascii_case(&params.symbol)),
+        "Testnet proof cannot start while {} already has a resting order. Verify the order before retrying.",
+        params.symbol
+    );
     let baseline_pos = venue.open_positions().await?;
     ensure!(
         !baseline_pos
@@ -454,6 +460,12 @@ pub async fn run_testnet_scenario(
             .count();
         ensure!(residual_stops == 0, "residual Testnet stops remain");
         report.stop_cancel_verified = true;
+        let final_orders = venue.open_exchange_orders().await?;
+        ensure!(
+            !final_orders.iter().any(|order| order.symbol.eq_ignore_ascii_case(&params.symbol)),
+            "Testnet proof found a residual resting order on {}",
+            params.symbol
+        );
 
         // Verify zero residual exposure on the symbol.
         let final_pos = venue.open_positions().await?;

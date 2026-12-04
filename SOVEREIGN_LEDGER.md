@@ -967,3 +967,10 @@ verifies refusal before another fill and checks that the stop remains.
 Automated Testnet market selection now skips symbols with existing
 protective stops before requesting prices. The proof still independently
 checks its selected symbol before placing an order.
+
+### Resting-order checks for Testnet proof
+
+Automated selection skips symbols with resting orders. The proof checks
+the venue order list again before entry and before accepting cleanup.
+This covers pending entries as well as the separate protective-stop
+checks.
