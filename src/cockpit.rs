@@ -1118,9 +1118,14 @@ impl Cockpit {
             return;
         }
         let saved = self.workspace;
-        self.workspace = Self::spatial_id_to_workspace(id);
+        let rendered = Self::spatial_id_to_workspace(id);
+        self.workspace = rendered;
         self.body(ui);
-        self.workspace = saved;
+        // A panel can navigate to another workspace. Restore the previous
+        // selection only when the panel was rendered without navigation.
+        if self.workspace == rendered {
+            self.workspace = saved;
+        }
     }
 
     fn render_spatial_dock(

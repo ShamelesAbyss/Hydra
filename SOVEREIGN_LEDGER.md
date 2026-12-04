@@ -902,3 +902,9 @@ execution and settlement, COGNITION learning, controlled close, and
 Watchdog restart-budget exhaustion. It used controlled exchange
 transports and did not connect a funded wallet or certify exchange
 execution.
+
+### Spatial activation navigation
+
+Rendering a floating workspace now preserves a different workspace
+selected by its controls. Opening Activation Workflow from the Treasury
+panel keeps Overview selected after the Treasury panel finishes drawing.
