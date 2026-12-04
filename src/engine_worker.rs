@@ -684,6 +684,18 @@ pub async fn run_headless_engine_worker_with_venues(
                 let network = worker_cfg.network;
                 let symbols =
                     approved_shadow_markets(&research_symbols, &grant.limits().allowed_instruments);
+                if !symbols.is_empty() {
+                    authority.record_decision(crate::engine_ipc::DecisionExplanation {
+                        timestamp_ms: Utc::now().timestamp_millis(),
+                        symbol: String::new(),
+                        strategy: "Shadow research".into(),
+                        outcome: "Research starting".into(),
+                        reason: format!(
+                            "Hydra is starting a shadow evaluation of {} approved markets.",
+                            symbols.len()
+                        ),
+                    });
+                }
                 let path = worker_cfg.root.join("shadow-research");
                 let research_authority = authority.clone();
                 match std::thread::Builder::new()

@@ -943,3 +943,8 @@ If the supervised worker interrupts a research job after an engine tick
 uses its time budget, it reports the reason through authenticated IPC.
 The cockpit can show why research paused while the engine prioritizes
 position management. The worker emits the message once per interruption.
+
+When a new supervised shadow cycle begins, the worker reports its
+approved market count. This supersedes any previous pause message in
+the cockpit. Spawn failures and completed evaluations remain separate
+worker decisions.
