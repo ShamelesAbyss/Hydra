@@ -1088,3 +1088,8 @@ against an isolated offline demo. Packaging requires a session-kind
 refusal and an identical session record afterward. The exact workflow
 step passed locally with debug binaries. A tagged run will exercise
 the same step with release binaries.
+
+The same standalone worker smoke script now runs on main and pull
+requests against the optimized Windows cockpit. The tagged release
+workflow reuses it against the staged package. A local run verified the
+extracted script against Windows debug executables.
