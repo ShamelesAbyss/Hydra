@@ -1072,3 +1072,11 @@ The cockpit now carries the reviewed worker PID through its IPC queue
 for activation. The sender checks the descriptor PID before connecting
 and refuses a changed destination. A loopback regression verifies the
 refusal happens before a request consumes its nonce.
+
+### Combined Windows verification after worker binding
+
+On ad31e61, all 366 desktop library tests and 12 lifecycle and acceptance
+tests passed in an isolated Windows profile. The run covers IPC
+destination binding, restart-budget exhaustion, stale lease refusal,
+authorization denials, protection, and settlement in controlled
+transports. It does not provide funded GUI or exchange evidence.
