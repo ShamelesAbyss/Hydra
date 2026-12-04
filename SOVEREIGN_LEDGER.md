@@ -912,3 +912,10 @@ panel keeps Overview selected after the Treasury panel finishes drawing.
 Spatial panels now receive their rendered workspace explicitly. Drawing
 a pinned panel no longer changes the cockpit's selected workspace, and
 navigation from a subsystem body uses the common workspace handler.
+
+### Evolution approval follows its visible workspace
+
+In Spatial mode, Evolution retains a pending install preparation only
+while its panel is open and expanded. This also covers a pinned panel
+when another workspace is selected. Closing or collapsing the panel
+revokes the pending approval. Classic mode still follows the active tab.

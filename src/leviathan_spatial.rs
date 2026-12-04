@@ -343,6 +343,12 @@ impl SpatialWorkspaceManager {
         }
     }
 
+    pub fn panel_body_is_open(&self, id: SpatialPanelId) -> bool {
+        self.panels
+            .iter()
+            .any(|panel| panel.id == id && panel.open && !panel.collapsed)
+    }
+
     pub fn close_panel(&mut self, id: SpatialPanelId) {
         for p in &mut self.panels {
             if p.id == id {
