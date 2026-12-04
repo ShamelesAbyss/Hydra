@@ -685,6 +685,30 @@ mod tests {
     }
 
     #[test]
+    fn pinned_evolution_body_stays_visible_until_collapsed_or_closed() {
+        let evolution = SpatialPanelId::Global(GlobalPanelKind::Evolution);
+        let mut manager = SpatialWorkspaceManager::new(&SpatialPreferences {
+            pinned_panels: vec![evolution],
+            ..Default::default()
+        });
+        manager.open_exclusive_or_pinned(SpatialPanelId::Head(5));
+        assert!(manager.panel_body_is_open(evolution));
+
+        manager
+            .panels
+            .iter_mut()
+            .find(|panel| panel.id == evolution)
+            .unwrap()
+            .collapsed = true;
+        assert!(!manager.panel_body_is_open(evolution));
+
+        manager.open_exclusive_or_pinned(evolution);
+        assert!(manager.panel_body_is_open(evolution));
+        manager.close_panel(evolution);
+        assert!(!manager.panel_body_is_open(evolution));
+    }
+
+    #[test]
     fn projected_panels_stay_upright_readable_and_clear_of_memorial() {
         let mgr = {
             let mut m = SpatialWorkspaceManager::default();

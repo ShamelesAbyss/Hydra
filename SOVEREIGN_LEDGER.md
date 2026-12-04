@@ -919,3 +919,7 @@ In Spatial mode, Evolution retains a pending install preparation only
 while its panel is open and expanded. This also covers a pinned panel
 when another workspace is selected. Closing or collapsing the panel
 revokes the pending approval. Classic mode still follows the active tab.
+
+The spatial visibility regression covers a pinned Evolution panel across
+workspace selection, collapse, reopen, and close. It exercises the same
+visibility predicate used by approval handling without installing anything.
