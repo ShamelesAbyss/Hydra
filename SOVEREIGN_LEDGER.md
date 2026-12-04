@@ -989,3 +989,7 @@ cannot compensate for the missing check.
 
 Both cockpit Testnet proof routes and the task list now report the
 flat-position and no-resting-orders results separately.
+
+A controlled acceptance case now leaves a resting order immediately
+after the proof closes its position. It verifies that Hydra refuses
+qualification even though the position is flat.

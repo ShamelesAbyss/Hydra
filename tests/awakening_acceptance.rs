@@ -75,6 +75,7 @@ struct ControlledState {
     open_orders: Vec<ExchangeOrderSnapshot>,
     fail_stop_cancel: bool,
     force_residual_pos: bool,
+    resting_order_after_close: Option<ExchangeOrderSnapshot>,
 }
 
 #[derive(Clone)]
@@ -166,9 +167,14 @@ impl VenueAdapter for ControlledVenue {
                 intent.symbol.clone(),
                 (px_dec * Decimal::new(70, 2)).round_dp(2),
             );
-        } else if !g.force_residual_pos {
-            g.positions
-                .retain(|p| !p.symbol.eq_ignore_ascii_case(&intent.symbol));
+        } else {
+            if !g.force_residual_pos {
+                g.positions
+                    .retain(|p| !p.symbol.eq_ignore_ascii_case(&intent.symbol));
+            }
+            if let Some(order) = g.resting_order_after_close.take() {
+                g.open_orders.push(order);
+            }
         }
         let fill_time_ms = g
             .exchange_clock_ms
@@ -1235,7 +1241,7 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
             requested_max_notional_usd: 25.0,
             trust_fingerprint: "tn-existing-entry".into(),
         },
-        tn_venue,
+        tn_venue.clone(),
         &tmp.path().join("tn_existing_entry_work"),
         &fail_trust,
         None,
@@ -1249,6 +1255,36 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
         let state = tn_state.lock().unwrap();
         assert_eq!(state.fills.len(), fill_count);
         assert_eq!(state.open_orders.len(), 1);
+        assert_eq!(state.open_orders[0].exchange_oid, 9001);
+    }
+
+    {
+        let mut state = tn_state.lock().unwrap();
+        state.resting_order_after_close = state.open_orders.pop();
+        state.force_residual_pos = false;
+        state.fills.clear();
+    }
+    let residual_order_error = run_testnet_scenario(
+        &TestnetScenarioParams {
+            account: TEST_ACCOUNT.into(),
+            signer: TEST_SIGNER.into(),
+            symbol: "BTC".into(),
+            requested_max_notional_usd: 25.0,
+            trust_fingerprint: "tn-residual-order".into(),
+        },
+        tn_venue,
+        &tmp.path().join("tn_residual_order_work"),
+        &fail_trust,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(residual_order_error
+        .to_string()
+        .contains("residual resting order"));
+    {
+        let state = tn_state.lock().unwrap();
+        assert!(state.positions.is_empty());
         assert_eq!(state.open_orders[0].exchange_oid, 9001);
     }
 
