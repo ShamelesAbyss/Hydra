@@ -960,6 +960,7 @@ pub fn run_auto_testnet_qualification(
         let constraints = venue.instrument_constraints().await?;
         let budget = rust_decimal::Decimal::try_from(notional_usd)?;
         let positions = venue.open_positions().await?;
+        let protective_stops = venue.list_protective_stops().await?;
         let preferred = ["BTC", "ETH", "SOL"];
         let candidates = preferred.into_iter().chain(
             constraints.keys().map(String::as_str).filter(|symbol| !preferred.contains(symbol)),
@@ -970,6 +971,7 @@ pub fn run_auto_testnet_qualification(
             .filter(|(symbol, constraint)| {
                 constraint.min_notional_usd <= budget
                     && !positions.iter().any(|p| p.symbol.eq_ignore_ascii_case(symbol) && p.size.abs() > 1e-12)
+                    && !protective_stops.iter().any(|stop| stop.symbol.eq_ignore_ascii_case(symbol))
             })
             .take(8)
         {
@@ -982,7 +984,7 @@ pub fn run_auto_testnet_qualification(
             }
         }
         let symbol = selected.ok_or_else(|| anyhow!(
-            "No checked Testnet market had a usable price, a flat position and a precision-valid entry within the ${budget} proof budget."
+            "No checked Testnet market had a usable price, no open position or protective stop, and a precision-valid entry within the ${budget} proof budget."
         ))?;
         ensure!(!cancel.load(Ordering::SeqCst), "testnet qualification cancelled");
 

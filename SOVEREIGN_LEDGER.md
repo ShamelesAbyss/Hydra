@@ -963,3 +963,7 @@ A flat symbol with a pre-existing protective stop is no longer accepted
 as a fresh proof baseline. This prevents a retry from inheriting or
 canceling protection from an earlier run. A controlled acceptance case
 verifies refusal before another fill and checks that the stop remains.
+
+Automated Testnet market selection now skips symbols with existing
+protective stops before requesting prices. The proof still independently
+checks its selected symbol before placing an order.
