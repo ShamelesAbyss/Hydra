@@ -1027,3 +1027,11 @@ On Windows, the executable built from 883eb1f refused both offline demo
 and historical replay worker invocations with exit code 1 and the
 session-kind explanation. Both stored session records were unchanged.
 The process test used temporary profiles and loopback endpoint arguments.
+
+### Public-paper confirmation follows the completed session
+
+After automated public-paper preparation stops, the cockpit checks
+TrustStore for a valid record tied to that exact session fingerprint.
+An older valid record can still satisfy general readiness, but it
+cannot make a new run appear to have qualified. The trust regression
+checks that a valid bundle cannot satisfy another fingerprint.

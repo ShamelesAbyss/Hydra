@@ -1951,10 +1951,11 @@ impl Cockpit {
                         proof.cycle_count
                     );
                     let binding = crate::trusted_evidence::DeploymentBinding::current(&cfg_sha);
-                    let paper = trust.latest_valid(
+                    let paper = trust.latest_valid_matching(
                         crate::trusted_evidence::TrustedEvidenceKind::PublicPaperLifecycle,
                         &binding,
                         chrono::Utc::now().timestamp_millis(),
+                        Some(&proof.session_id),
                     );
                     anyhow::ensure!(
                         paper.satisfied,

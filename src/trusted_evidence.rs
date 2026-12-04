@@ -533,6 +533,16 @@ impl TrustStore {
         binding: &DeploymentBinding,
         now_ms: i64,
     ) -> EvidenceKindStatus {
+        self.latest_valid_matching(kind, binding, now_ms, None)
+    }
+
+    pub(crate) fn latest_valid_matching(
+        &self,
+        kind: TrustedEvidenceKind,
+        binding: &DeploymentBinding,
+        now_ms: i64,
+        fingerprint: Option<&str>,
+    ) -> EvidenceKindStatus {
         let dir = self.root.join(kind.dir_name());
         let mut best: Option<(i64, String, i64)> = None;
         let mut last_reason = format!("no {} evidence recorded", kind.dir_name());
@@ -543,6 +553,10 @@ impl TrustStore {
                     continue;
                 }
                 match Self::load_bundle(&p) {
+                    Ok((rec, _))
+                        if rec.kind != kind
+                            || fingerprint
+                                .is_some_and(|expected| rec.dataset_fingerprint != expected) => {}
                     Ok((rec, art)) => match self.verify_bundle(&rec, &art, binding, now_ms) {
                         Ok(()) => {
                             if best
@@ -805,6 +819,16 @@ mod tests {
         assert!(foreign
             .verify_bundle(&rec, &art, &binding, now + 1)
             .is_err());
+        assert!(
+            store
+                .latest_valid_matching(rec.kind, &binding, now + 1, Some(&rec.dataset_fingerprint))
+                .satisfied
+        );
+        assert!(
+            !store
+                .latest_valid_matching(rec.kind, &binding, now + 1, Some("another-session"))
+                .satisfied
+        );
         // Revocation honored independently of record fields.
         store.revoke(&rec.record_id).unwrap();
         assert!(store.verify_bundle(&rec, &art, &binding, now + 1).is_err());
