@@ -229,11 +229,13 @@ pub async fn run_testnet_scenario(
         params.symbol
     );
     let baseline_stops = venue.list_protective_stops().await?;
-    let baseline_stop_oids: std::collections::BTreeSet<u64> = baseline_stops
-        .iter()
-        .filter(|s| s.symbol.eq_ignore_ascii_case(&params.symbol))
-        .filter_map(|s| s.exchange_oid)
-        .collect();
+    ensure!(
+        !baseline_stops
+            .iter()
+            .any(|stop| stop.symbol.eq_ignore_ascii_case(&params.symbol)),
+        "Testnet proof cannot start while {} already has a protective stop. Verify the previous position and stop before retrying.",
+        params.symbol
+    );
 
     std::fs::create_dir_all(work_dir)?;
     let db_path = work_dir.join("testnet_qualify.db");
@@ -435,12 +437,7 @@ pub async fn run_testnet_scenario(
         let active_stops = venue.list_protective_stops().await?;
         let mut cancel_targets: Vec<ProtectiveOrderSpec> = active_stops
             .into_iter()
-            .filter(|s| {
-                s.symbol.eq_ignore_ascii_case(&params.symbol)
-                    && !s
-                        .exchange_oid
-                        .is_some_and(|oid| baseline_stop_oids.contains(&oid))
-            })
+            .filter(|s| s.symbol.eq_ignore_ascii_case(&params.symbol))
             .collect();
         if cancel_targets.is_empty() {
             cancel_targets.push(placed_2.clone());
@@ -453,12 +450,7 @@ pub async fn run_testnet_scenario(
         let stops_final = venue.list_protective_stops().await?;
         let residual_stops = stops_final
             .iter()
-            .filter(|s| {
-                s.symbol.eq_ignore_ascii_case(&params.symbol)
-                    && !s
-                        .exchange_oid
-                        .is_some_and(|oid| baseline_stop_oids.contains(&oid))
-            })
+            .filter(|s| s.symbol.eq_ignore_ascii_case(&params.symbol))
             .count();
         ensure!(residual_stops == 0, "residual Testnet stops remain");
         report.stop_cancel_verified = true;

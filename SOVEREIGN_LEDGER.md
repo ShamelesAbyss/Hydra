@@ -956,3 +956,10 @@ positions independently of the close receipt. If exposure remains or
 the read fails, the proof fails and retains protection. The controlled
 transport regression returns a successful close receipt while leaving
 the position open and verifies that the remaining stop stays in place.
+
+### Testnet proof refuses pre-existing protection
+
+A flat symbol with a pre-existing protective stop is no longer accepted
+as a fresh proof baseline. This prevents a retry from inheriting or
+canceling protection from an earlier run. A controlled acceptance case
+verifies refusal before another fill and checks that the stop remains.

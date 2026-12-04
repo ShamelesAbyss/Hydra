@@ -1172,7 +1172,7 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
             requested_max_notional_usd: 25.0,
             trust_fingerprint: "tn-close-readback-disagreement".into(),
         },
-        tn_venue,
+        tn_venue.clone(),
         &tmp.path().join("tn_residual_work"),
         &fail_trust,
         None,
@@ -1181,6 +1181,35 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
     .unwrap_err();
     assert!(format!("{residual_error:#}").contains("protective stops retained"));
     assert_eq!(tn_state.lock().unwrap().stops.len(), 1);
+
+    // A flat account can still have a stop left from the prior proof.
+    let fill_count = {
+        let mut state = tn_state.lock().unwrap();
+        state.positions.clear();
+        state.fills.len()
+    };
+    let existing_stop_error = run_testnet_scenario(
+        &TestnetScenarioParams {
+            account: TEST_ACCOUNT.into(),
+            signer: TEST_SIGNER.into(),
+            symbol: "BTC".into(),
+            requested_max_notional_usd: 25.0,
+            trust_fingerprint: "tn-existing-stop".into(),
+        },
+        tn_venue,
+        &tmp.path().join("tn_existing_stop_work"),
+        &fail_trust,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(existing_stop_error
+        .to_string()
+        .contains("already has a protective stop"));
+    let state = tn_state.lock().unwrap();
+    assert_eq!(state.fills.len(), fill_count);
+    assert_eq!(state.stops.len(), 1);
+    drop(state);
 
     // 3. Recovery: empty `open_exchange_orders` NEVER clears unresolved `'submitted'` intent without fill/status
     let rec_db = Storage::open(tmp.path().join("recovery.db")).unwrap();
