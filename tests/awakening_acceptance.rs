@@ -1105,7 +1105,7 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
         ..Default::default()
     }));
     let tn_venue: Arc<dyn VenueAdapter> = Arc::new(ControlledVenue {
-        st: tn_state,
+        st: tn_state.clone(),
         account: TEST_ACCOUNT.into(),
         signer: TEST_SIGNER.into(),
     });
@@ -1140,7 +1140,7 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
             requested_max_notional_usd: 25.0,
             trust_fingerprint: "tn-residual-fail".into(),
         },
-        tn_venue,
+        tn_venue.clone(),
         &tmp.path().join("tn_fail_work"),
         &fail_trust,
         Some(&out_art),
@@ -1155,6 +1155,32 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
             .readiness(&DeploymentBinding::current(&cfg_sha), now_ms + 1_000)
             .all_satisfied
     );
+
+    // A close acknowledgement can disagree with authoritative position read-back.
+    {
+        let mut state = tn_state.lock().unwrap();
+        state.positions.clear();
+        state.stops.clear();
+        state.fills.clear();
+        state.fail_stop_cancel = false;
+    }
+    let residual_error = run_testnet_scenario(
+        &TestnetScenarioParams {
+            account: TEST_ACCOUNT.into(),
+            signer: TEST_SIGNER.into(),
+            symbol: "BTC".into(),
+            requested_max_notional_usd: 25.0,
+            trust_fingerprint: "tn-close-readback-disagreement".into(),
+        },
+        tn_venue,
+        &tmp.path().join("tn_residual_work"),
+        &fail_trust,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{residual_error:#}").contains("protective stops retained"));
+    assert_eq!(tn_state.lock().unwrap().stops.len(), 1);
 
     // 3. Recovery: empty `open_exchange_orders` NEVER clears unresolved `'submitted'` intent without fill/status
     let rec_db = Storage::open(tmp.path().join("recovery.db")).unwrap();

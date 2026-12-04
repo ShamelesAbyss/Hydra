@@ -421,6 +421,16 @@ pub async fn run_testnet_scenario(
             close_res.message
         );
 
+        // The close receipt is provisional. Keep protection in place until
+        // independent position read-back confirms that the symbol is flat.
+        let positions_after_close = venue.open_positions().await?;
+        ensure!(
+            !positions_after_close.iter().any(|position| {
+                position.symbol.eq_ignore_ascii_case(&params.symbol) && position.size.abs() > 1e-12
+            }),
+            "Testnet position still open after close receipt; protective stops retained"
+        );
+
         // Cancel remaining test protective stops (stop_2 and/or any replacement placed during restart recovery).
         let active_stops = venue.list_protective_stops().await?;
         let mut cancel_targets: Vec<ProtectiveOrderSpec> = active_stops

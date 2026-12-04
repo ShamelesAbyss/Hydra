@@ -948,3 +948,11 @@ When a new supervised shadow cycle begins, the worker reports its
 approved market count. This supersedes any previous pause message in
 the cockpit. Spawn failures and completed evaluations remain separate
 worker decisions.
+
+### Testnet proof retains protection until flatness is confirmed
+
+Before canceling protective stops, the proof now reads the venue's open
+positions independently of the close receipt. If exposure remains or
+the read fails, the proof fails and retains protection. The controlled
+transport regression returns a successful close receipt while leaving
+the position open and verifies that the remaining stop stays in place.
