@@ -882,3 +882,9 @@ to egui scroll-area animation. Once the initial animation settled, the
 trace showed paced updates around 17 ms apart, with occasional immediate
 worker wake-ups. These checks used native launch routes and did not
 measure click-driven transitions or displayed frames during capture.
+
+### Keyboard-accessible Treasury mode controls
+
+Treasury mode cards now use native egui buttons with wrapping labels.
+The controls participate in keyboard focus and use the same existing
+mode, suspension and supervised-activation handlers.

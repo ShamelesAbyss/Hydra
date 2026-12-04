@@ -1256,43 +1256,25 @@ impl TreasuryWorkspace {
                 .color(AMETHYST),
         );
         ui.add_space(4.0);
-        let mode_card_width = (ui.available_width() - 18.0).max(1.0);
         ui.vertical(|ui| {
             for mode in OperationalMode::ALL {
                 let selected = self.mode == mode;
                 let color = mode_color(mode);
                 let opens_activation = mode == OperationalMode::Awakened;
-                let resp = egui::Frame::new()
-                    .fill(if selected {
-                        Color32::from_rgb(24, 20, 42)
-                    } else {
-                        SURFACE
-                    })
-                    .stroke(Stroke::new(
-                        if selected { 1.4 } else { 0.8 },
-                        if selected {
-                            color
-                        } else {
-                            color.gamma_multiply(0.35)
-                        },
-                    ))
-                    .corner_radius(6)
-                    .inner_margin(8)
-                    .show(ui, |ui| {
-                        ui.set_width(mode_card_width);
-                        let label = if opens_activation { "ACTIVATION WORKFLOW" } else { mode.label() };
-                        ui.label(RichText::new(label).monospace().strong().color(color));
-                        ui.label(RichText::new(if opens_activation { "Prepare and review supervised sessions" } else { mode.summary() }).small().color(MUTED));
-                    });
-                let click = ui.interact(
-                    resp.response.rect,
-                    ui.id().with(("op-mode", mode.label())),
-                    Sense::click(),
-                );
-                if click.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                if click.clicked() {
+                let (label, hint) = if opens_activation {
+                    ("ACTIVATION WORKFLOW", "Prepare and review supervised sessions")
+                } else {
+                    (mode.label(), mode.summary())
+                };
+                let button = egui::Button::new(RichText::new(label).monospace().strong().color(color))
+                    .selected(selected)
+                    .fill(if selected { Color32::from_rgb(24, 20, 42) } else { SURFACE })
+                    .stroke(Stroke::new(if selected { 1.4 } else { 0.8 }, color.gamma_multiply(0.65)))
+                    .wrap();
+                let width = ui.available_width().max(1.0);
+                let clicked = ui.add_sized([width, 28.0], button).clicked();
+                ui.label(RichText::new(hint).small().color(MUTED));
+                if clicked {
                     if mode == OperationalMode::Suspended {
                         self.trigger_emergency_suspension("Operator selected SUSPENDED mode");
                         events.emergency_suspended = true;
