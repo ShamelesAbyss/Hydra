@@ -1508,6 +1508,21 @@ fn compiled_binary_subprocess_watchdog_kill_restart_and_budget_exhaustion() {
                 {
                     assert_eq!(resp.mode, "OBSERVATION");
                     assert!(!resp.pilot_active);
+                    assert!(resp.active_pilot_session_id.is_none());
+                    if !seen_pids.is_empty() {
+                        let renewal = EngineIpcClient::send_command(
+                            &root,
+                            eid,
+                            EngineIpcClient::next_nonce(),
+                            EngineControlCommand::RenewPilotSupervision {
+                                session_id: "previous-session".into(),
+                            },
+                        )
+                        .expect("replacement worker should answer through authenticated IPC");
+                        assert!(!renewal.ok);
+                        assert!(!renewal.pilot_active);
+                        assert_eq!(renewal.pid, resp.pid);
+                    }
                     return resp.pid;
                 }
             }

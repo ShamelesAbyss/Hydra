@@ -1056,3 +1056,7 @@ worker exits with code zero during a Watchdog-initiated recovery stop.
 A worker that exits cleanly without a recovery request still ends
 supervision. The regression exercises clean shutdown in the recovery
 window without an exchange connection.
+
+The Windows restart-budget integration test now checks that each
+replacement reports OBSERVATION with no active grant. A renewal request
+using a prior session identifier is refused through authenticated IPC.
