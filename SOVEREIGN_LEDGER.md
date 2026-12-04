@@ -1022,3 +1022,8 @@ The smoke also exposed that the public-feed worker accepted offline
 demo sessions. The worker now rejects demo and replay kinds before
 starting the feed or changing session status. A regression covers both
 kinds. Public-paper cycles remain simulation-only.
+
+On Windows, the executable built from 883eb1f refused both offline demo
+and historical replay worker invocations with exit code 1 and the
+session-kind explanation. Both stored session records were unchanged.
+The process test used temporary profiles and loopback endpoint arguments.
