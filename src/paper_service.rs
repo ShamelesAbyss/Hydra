@@ -13,7 +13,7 @@
 
 use crate::hunter_stream::HunterStreamClient;
 use crate::paper_pipeline::SynapsePipeline;
-use crate::paper_store::{PaperSessionStatus, PaperStore};
+use crate::paper_store::{PaperSessionKind, PaperSessionStatus, PaperStore};
 use crate::synapse_bus::DataProvenance;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::Utc;
@@ -489,6 +489,11 @@ pub async fn run_paper_session_service(
         cfg.session_id
     );
 
+    ensure!(
+        initial.kind == PaperSessionKind::PublicPaper,
+        "the public-feed worker requires a public_paper session; demo and replay sessions use their own data sources"
+    );
+
     let mut pipeline: SynapsePipeline = cfg.store.load_pipeline(&cfg.session_id)?;
     cfg.store
         .set_status(&cfg.session_id, PaperSessionStatus::Running, Some(pid))?;
@@ -945,6 +950,41 @@ fn handle_ipc_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn public_feed_worker_refuses_demo_and_replay_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let store = PaperStore::open(root.path().join("sessions.db")).unwrap();
+        for kind in [
+            PaperSessionKind::OfflineDemo,
+            PaperSessionKind::HistoricalReplay,
+        ] {
+            let session = store
+                .create_session(kind, "fixture", Default::default())
+                .unwrap();
+            let error = run_paper_session_service(
+                PaperServiceConfig {
+                    root: root.path().to_path_buf(),
+                    store: store.clone(),
+                    session_id: session.session_id.clone(),
+                    ws_url: String::new(),
+                    info_url: String::new(),
+                    tick_interval_s: 1,
+                    max_ticks: Some(1),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await
+            .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("requires a public_paper session"));
+            let persisted = store.get_session(&session.session_id).unwrap().unwrap();
+            assert_eq!(persisted.status, session.status);
+            assert_eq!(persisted.cycle_count, 0);
+        }
+    }
+
     use crate::paper_pipeline::SynapsePipelineConfig;
     use crate::paper_store::PaperSessionKind;
 

@@ -1011,3 +1011,14 @@ Spatial Overview and classic Treasury both launched responsive windows
 in isolated profiles. At a 60 Hz target, each 120-update sample had a
 median UI gap of about 17 ms and a maximum of 17.52 ms or less.
 These are local UI timing samples. No release was produced by this build.
+
+### Standalone public-paper worker and session provenance
+
+The optimized Windows cockpit from e59d4c7 ran its embedded public-paper
+worker in an isolated profile. It committed six paper cycles in seven
+bounded ticks, stopped cleanly, and passed SQLite quick_check.
+
+The smoke also exposed that the public-feed worker accepted offline
+demo sessions. The worker now rejects demo and replay kinds before
+starting the feed or changing session status. A regression covers both
+kinds. Public-paper cycles remain simulation-only.
