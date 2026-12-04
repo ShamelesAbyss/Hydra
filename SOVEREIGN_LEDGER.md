@@ -1048,3 +1048,11 @@ GitHub Windows run 47415252863 timed out while waiting for a replacement
 worker in the Watchdog restart-budget test. The fixture now allows
 additional startup and heartbeat time and checks the OS termination
 command result directly. Production Watchdog timings remain unchanged.
+
+### Watchdog restart after a graceful recovery stop
+
+The Watchdog now applies its normal restart budget when an unhealthy
+worker exits with code zero during a Watchdog-initiated recovery stop.
+A worker that exits cleanly without a recovery request still ends
+supervision. The regression exercises clean shutdown in the recovery
+window without an exchange connection.

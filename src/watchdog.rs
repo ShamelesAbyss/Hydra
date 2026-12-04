@@ -575,25 +575,16 @@ impl WatchdogSupervisor {
                     let _ = request_graceful_stop(pid);
                     let stop_deadline = Instant::now() + graceful_stop_timeout;
                     let mut exited = false;
-                    let mut exited_clean = false;
                     while Instant::now() < stop_deadline {
                         if let Some(status) = child.try_wait().unwrap_or(None) {
                             last_code = status.code();
                             exited = true;
-                            exited_clean = status.success();
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(10));
                     }
-                    if exited_clean {
-                        return Ok(WatchdogSupervisionSummary {
-                            launches,
-                            restarts: self.tracker.total_restarts,
-                            escalated: false,
-                            last_exit_code: last_code,
-                            detail: "Live worker exited cleanly (code 0)".into(),
-                        });
-                    }
+                    // An exit caused by the Watchdog's recovery request still
+                    // consumes a restart, even if the worker shut down cleanly.
                     let _ = self.emit_notification(&WatchdogNotification {
                         timestamp_ms: now_ms,
                         severity: WatchdogAlertSeverity::Warning,
@@ -1087,6 +1078,49 @@ mod tests {
             PostRestartRevalidationChecklist::evaluate(true, true, true, true, true, true, true);
         assert!(check.can_resume_simulation);
         assert!(check.live_auto_resume_prohibited);
+    }
+
+    #[test]
+    fn watchdog_restarts_unhealthy_worker_after_clean_recovery_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut supervisor = WatchdogSupervisor::acquire(
+            dir.path(),
+            WatchdogPolicy {
+                heartbeat_timeout_ms: 75,
+                base_backoff_ms: 10,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (program, args): (&Path, &[&str]) = if cfg!(windows) {
+            (Path::new("ping"), &["-n", "2", "127.0.0.1"])
+        } else {
+            (Path::new("sleep"), &["1"])
+        };
+        let mut recovery_requests = 0;
+        let summary = supervisor
+            .supervise_live_worker(
+                program,
+                args,
+                Duration::from_millis(10),
+                Duration::from_secs(3),
+                2,
+                |_| WorkerHealthProbe {
+                    alive_heartbeat_ms: None,
+                    progress_counter: 0,
+                    healthy: false,
+                    detail: "unhealthy fixture".into(),
+                },
+                |_| {
+                    recovery_requests += 1;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(recovery_requests, 2);
+        assert_eq!(summary.launches, 2);
+        assert_eq!(summary.restarts, 2);
+        assert_eq!(summary.last_exit_code, Some(0));
     }
 
     #[test]
