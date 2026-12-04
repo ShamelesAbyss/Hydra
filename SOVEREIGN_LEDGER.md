@@ -342,7 +342,8 @@ version. Comparative Windows frame pacing is still open.
 
 The history worker now prepares telemetry fingerprints before handing snapshots to
 the cockpit and resolves missing sources outside the render loop. Selecting a
-different history source or network clears the previous source state. Frame
+different history source or network clears the previous source state. If a read
+is in flight, its completion triggers a read of the latest selection. Frame
 diagnostics include the longest UI build in the sample to expose brief stalls
 that can disappear from the 95th percentile.
 

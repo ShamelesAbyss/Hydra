@@ -1004,17 +1004,19 @@ impl Cockpit {
     }
 
     fn refresh(&mut self) {
-        if self.requests.try_send(self.active_path.clone()).is_ok() {
+        if !self.loading && self.requests.try_send(self.active_path.clone()).is_ok() {
             self.loading = true;
             self.last_request = Instant::now();
         }
     }
     fn receive(&mut self) {
         while let Ok(response) = self.responses.try_recv() {
+            self.loading = false;
             if response.path != self.active_path {
+                // A source change during a read must still load the latest selection.
+                self.refresh();
                 continue;
             }
-            self.loading = false;
             self.source_missing = response.source_missing;
             match response.result {
                 Ok((snapshot, fingerprints)) => {
