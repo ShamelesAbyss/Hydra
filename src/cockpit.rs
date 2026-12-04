@@ -2822,7 +2822,16 @@ impl Cockpit {
 
             ui.separator();
             section_title(ui, "PREPARE LEVIATHAN", CYAN);
-            if self.auto_research_rx.is_some() {
+            if self.supervised_session_active() {
+                ui.label("The supervised worker schedules research using the approved session markets.");
+                if let Some(decision) = self.engine_ipc_state.as_ref().and_then(|state| {
+                    state.recent_decisions.iter().rev().find(|decision| {
+                        decision.strategy == "Shadow research"
+                    })
+                }) {
+                    ui.label(format!("Latest worker research update: {}", decision.reason));
+                }
+            } else if self.auto_research_rx.is_some() {
                 ui.label("Hydra is checking strategies against historical market data.");
             } else if self.research_waiting_for_discovery.is_some() {
                 ui.label("Hydra is refreshing wallet and market data before starting research.");

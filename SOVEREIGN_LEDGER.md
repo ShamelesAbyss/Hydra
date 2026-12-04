@@ -934,3 +934,7 @@ Once a supervised session is active, the cockpit cancels any remaining
 preparation research and disables starting a second cockpit research job.
 The supervised worker continues shadow research through its approved
 market scope.
+
+During an active supervised session, preparation displays worker research
+ownership and the latest worker research message from authenticated IPC.
+The dormant cockpit countdown no longer appears as the active schedule.
