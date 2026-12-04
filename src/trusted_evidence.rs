@@ -500,6 +500,7 @@ impl TrustStore {
                     "restart_reconciliation_verified",
                     "close_verified",
                     "stop_cancel_verified",
+                    "zero_residual_orders",
                     "zero_residual_exposure",
                 ] {
                     ensure!(
@@ -651,6 +652,7 @@ mod tests {
             "restart_reconciliation_verified": true,
             "close_verified": true,
             "stop_cancel_verified": true,
+            "zero_residual_orders": true,
             "zero_residual_exposure": true,
             "expected_fill_qty": "0.002",
             "observed_entry_qty": "0.002",
@@ -676,6 +678,12 @@ mod tests {
         assert!(verify(&artifact).is_err());
         artifact["observed_close_qty"] = serde_json::json!("0.002");
         assert!(verify(&artifact).is_ok());
+        artifact
+            .as_object_mut()
+            .unwrap()
+            .remove("zero_residual_orders");
+        assert!(verify(&artifact).is_err());
+        artifact["zero_residual_orders"] = serde_json::json!(true);
         artifact["stop_replace_verified"] = serde_json::json!(false);
         assert!(verify(&artifact).is_err());
     }

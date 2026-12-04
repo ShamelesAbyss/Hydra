@@ -57,6 +57,8 @@ pub struct TestnetQualifyReport {
     pub restart_reconciliation_verified: bool,
     pub close_verified: bool,
     pub stop_cancel_verified: bool,
+    #[serde(default)]
+    pub zero_residual_orders: bool,
     pub zero_residual_exposure: bool,
     pub scenario_passed: bool,
     pub failure_reason: Option<String>,
@@ -306,6 +308,7 @@ pub async fn run_testnet_scenario(
         restart_reconciliation_verified: false,
         close_verified: false,
         stop_cancel_verified: false,
+        zero_residual_orders: false,
         zero_residual_exposure: false,
         scenario_passed: false,
         failure_reason: None,
@@ -467,6 +470,8 @@ pub async fn run_testnet_scenario(
             params.symbol
         );
 
+        report.zero_residual_orders = true;
+
         // Verify zero residual exposure on the symbol.
         let final_pos = venue.open_positions().await?;
         let residual_pos = final_pos
@@ -506,6 +511,7 @@ pub async fn run_testnet_scenario(
         && report.restart_reconciliation_verified
         && report.close_verified
         && report.stop_cancel_verified
+        && report.zero_residual_orders
         && report.zero_residual_exposure;
 
     let bytes = serde_json::to_vec_pretty(&report)?;

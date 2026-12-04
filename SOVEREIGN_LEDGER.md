@@ -978,3 +978,11 @@ checks.
 A controlled acceptance case now presents a flat Testnet symbol with a
 resting entry. It checks that the proof refuses to start, the fill count
 does not change, and the existing order remains intact.
+
+### Resting-order verification in trusted Testnet evidence
+
+Testnet reports now record a separate zero-residual-orders check.
+TrustStore requires that affirmative check before accepting proof.
+Older reports still deserialize for review, with the missing check
+defaulting to false. The fixture verifies that matching fills alone
+cannot compensate for the missing check.
