@@ -1225,3 +1225,12 @@ reduce-only replacement on the expected side with enough quantity.
 A missing replacement or read-back error keeps the old stop and holds
 new entries. A controlled engine acceptance case forces an acknowledged
 replacement to be absent from the venue list and checks both results.
+
+### Recovery retains a verified stop when both orders are visible
+
+Protection reconciliation now searches all visible stops for a matching
+reduce-only order before cleaning up extras. An out-of-date first row
+can no longer cause Hydra to cancel a matching replacement. When no
+visible stop matches, reconciliation preserves extras and holds entries
+while the replacement is verified. The regression places the valid
+replacement second in venue order.

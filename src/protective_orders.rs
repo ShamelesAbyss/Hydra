@@ -170,27 +170,33 @@ impl ProtectiveOrderManager {
                 });
                 actions.push(ProtectiveReconcileAction::PlaceReduceOnlyStop(target_spec));
             } else {
-                let first = existing[0];
-                if existing.len() > 1 {
-                    for extra in &existing[1..] {
+                let verified = existing.iter().find(|stop| {
+                    stop.reduce_only
+                        && stop.protective_side == expected_side
+                        && stop.qty == pos.qty
+                        && stop.trigger_price == pos.stop_price
+                });
+                if let Some(verified) = verified {
+                    for extra in existing.iter().filter(|stop| {
+                        stop.cloid != verified.cloid
+                            && !(verified.exchange_oid.is_some()
+                                && stop.exchange_oid == verified.exchange_oid)
+                    }) {
                         actions.push(ProtectiveReconcileAction::CancelOrphanStop {
                             symbol: sym.clone(),
                             exchange_oid: extra.exchange_oid,
                             cloid: extra.cloid.clone(),
                         });
                     }
-                }
-                if first.reduce_only
-                    && first.protective_side == expected_side
-                    && first.qty == pos.qty
-                    && first.trigger_price == pos.stop_price
-                {
                     actions.push(ProtectiveReconcileAction::ConfirmedProtected {
                         symbol: sym.clone(),
                         qty: pos.qty,
                         trigger_price: pos.stop_price,
                     });
                 } else {
+                    protection_verified = false;
+                    halt_new_entries = true;
+                    let first = existing[0];
                     actions.push(ProtectiveReconcileAction::ReplaceReduceOnlyStop {
                         replace_exchange_oid: first.exchange_oid,
                         old_cloid: first.cloid.clone(),
@@ -298,5 +304,30 @@ mod tests {
             ProtectiveReconcileAction::CancelOrphanStop { symbol, .. } if symbol == "SOL"
         )));
         assert!(rep.halt_new_entries);
+
+        let mut replacement = exchange_stops[0].clone();
+        replacement.exchange_oid = Some(99);
+        replacement.cloid = "verified-btc".into();
+        replacement.qty = positions[0].qty;
+        replacement.trigger_price = positions[0].stop_price;
+        let protected = ProtectiveOrderManager::reconcile_positions_and_stops(
+            &positions[..1],
+            &[exchange_stops[0].clone(), replacement],
+            &BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        assert!(protected.protection_verified);
+        assert!(!protected.halt_new_entries);
+        assert!(matches!(
+            protected.actions.as_slice(),
+            [
+                ProtectiveReconcileAction::CancelOrphanStop {
+                    exchange_oid: Some(77),
+                    ..
+                },
+                ProtectiveReconcileAction::ConfirmedProtected { .. }
+            ]
+        ));
     }
 }
