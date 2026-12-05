@@ -1242,3 +1242,11 @@ trigger normalization. Recovery compares it to the venue read-back so a
 valid rounded trigger does not look like an outdated order. Replacement
 read-back also checks the trigger before original protection can be
 canceled. The regression covers both directions and repeat normalization.
+
+### Recovery reports incomplete protective stop read-back
+
+A required venue read failure before reconciliation prevents mutations
+from a partial snapshot. A required read failure after a mutation now
+marks protection unverified in the engine report and authenticated state,
+as well as holding new entries. Controlled acceptance covers failed
+read-back after an orphan stop is removed from a flat position.

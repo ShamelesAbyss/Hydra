@@ -75,6 +75,7 @@ struct ControlledState {
     open_orders: Vec<ExchangeOrderSnapshot>,
     fail_stop_cancel: bool,
     hide_replacement_stop: bool,
+    stop_reads_until_failure: Option<usize>,
     force_residual_pos: bool,
     resting_order_after_close: Option<ExchangeOrderSnapshot>,
 }
@@ -331,7 +332,12 @@ impl VenueAdapter for ControlledVenue {
         Ok(self.st.lock().unwrap().cash_flows.clone())
     }
     async fn list_protective_stops(&self) -> anyhow::Result<Vec<ProtectiveOrderSpec>> {
-        Ok(self.st.lock().unwrap().stops.clone())
+        let mut state = self.st.lock().unwrap();
+        if let Some(remaining) = state.stop_reads_until_failure.take() {
+            anyhow::ensure!(remaining > 0, "injected protective read failure");
+            state.stop_reads_until_failure = Some(remaining - 1);
+        }
+        Ok(state.stops.clone())
     }
     async fn place_protective_stop(
         &self,
@@ -712,7 +718,7 @@ async fn controlled_transport_pilot_full_assembly_settlement_learning_recovery_a
         let mut venue_state = st.lock().unwrap();
         assert_eq!(venue_state.stops.len(), 1);
         assert_eq!(venue_state.stops[0].exchange_oid, original.exchange_oid);
-        venue_state.stops[0] = original;
+        venue_state.stops[0] = original.clone();
         venue_state.hide_replacement_stop = false;
     }
     assert!(
@@ -764,6 +770,23 @@ async fn controlled_transport_pilot_full_assembly_settlement_learning_recovery_a
     );
     assert_ne!(samples[0].strategy, "unattributed");
     assert!(samples[0].normalized_r > 0.0 && samples[0].normalized_r.is_finite());
+
+    assert!(storage.list_open_positions().unwrap().is_empty());
+    {
+        let mut venue_state = st.lock().unwrap();
+        venue_state.stops.push(original);
+        venue_state.stop_reads_until_failure = Some(1);
+    }
+    let incomplete = engine.reconcile_protective_orders().await.unwrap();
+    assert!(!incomplete.protection_verified);
+    assert!(incomplete.halt_new_entries);
+    assert!(
+        engine
+            .reconcile_protective_orders()
+            .await
+            .unwrap()
+            .protection_verified
+    );
 
     // Simulate external deposit (+$500 USDC) -> HWM rises by deposit without counting as profit.
     {

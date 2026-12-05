@@ -1440,18 +1440,28 @@ impl Engine {
             });
         }
 
+        let required_read_failed = |venue: &dyn VenueAdapter, error: &anyhow::Error| {
+            venue.is_production_venue()
+                || !error
+                    .to_string()
+                    .contains("does not supply native protective stop inspection")
+        };
         let mut exchange_stops = Vec::new();
         let mut supports_protective = false;
+        let mut initial_read_failed = false;
         for v in &self.venues {
-            if let Ok(stops) = v.list_protective_stops().await {
-                supports_protective = true;
-                exchange_stops.extend(stops);
+            match v.list_protective_stops().await {
+                Ok(stops) => {
+                    supports_protective = true;
+                    exchange_stops.extend(stops);
+                }
+                Err(error) => initial_read_failed |= required_read_failed(v.as_ref(), &error),
             }
         }
         let blocked = self.control_authority.is_emergency_suspended() || self.halted_unresolved;
-        if !supports_protective {
-            // Venue does not implement native protective inspection: remain fail-safe on protection state.
-            let verified = protected_positions.is_empty();
+        if !supports_protective || initial_read_failed {
+            // An incomplete required snapshot cannot authorize stop changes or new entries.
+            let verified = protected_positions.is_empty() && !initial_read_failed;
             self.halted_unprotected = !verified;
             self.control_authority.update_runtime_status(
                 open.len(),
@@ -1576,19 +1586,12 @@ impl Engine {
         }
 
         let mut post_read_failed = false;
-        let final_rep = if mutated {
+        let mut final_rep = if mutated {
             let mut latest_stops = Vec::new();
             for v in &self.venues {
                 match v.list_protective_stops().await {
                     Ok(s) => latest_stops.extend(s),
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if v.is_production_venue()
-                            || !msg.contains("does not supply native protective stop inspection")
-                        {
-                            post_read_failed = true;
-                        }
-                    }
+                    Err(error) => post_read_failed |= required_read_failed(v.as_ref(), &error),
                 }
             }
             ProtectiveOrderManager::reconcile_positions_and_stops(
@@ -1601,8 +1604,11 @@ impl Engine {
             initial_rep
         };
 
-        self.halted_unprotected =
-            !final_rep.protection_verified || final_rep.halt_new_entries || post_read_failed;
+        if post_read_failed {
+            final_rep.protection_verified = false;
+            final_rep.halt_new_entries = true;
+        }
+        self.halted_unprotected = !final_rep.protection_verified || final_rep.halt_new_entries;
         self.control_authority.update_runtime_status(
             open.len(),
             self.storage.count_unresolved_intents().unwrap_or(0),
