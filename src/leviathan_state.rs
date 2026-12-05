@@ -152,12 +152,20 @@ pub struct FrameSummary {
     pub observed_updates_per_second: f64,
 }
 impl FrameSummary {
+    pub(crate) fn severely_over_budget(self, effective_fps: u32) -> bool {
+        let budget_ms = 1000.0 / f64::from(effective_fps.clamp(15, 144));
+        self.samples >= 16 && self.cadence_p50_ms >= (budget_ms * 2.0).max(50.0)
+    }
+
     pub(crate) fn adapt_quality(
         self,
         effective_fps: u32,
         current: crate::leviathan_scene::SceneQuality,
         requested: crate::leviathan_scene::SceneQuality,
     ) -> crate::leviathan_scene::SceneQuality {
+        if self.severely_over_budget(effective_fps) {
+            return crate::leviathan_scene::SceneQuality::Low;
+        }
         if self.samples < 48 {
             return current;
         }
@@ -246,6 +254,18 @@ impl FrameStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sustained_nine_fps_drops_directly_to_low_quality() {
+        use crate::leviathan_scene::SceneQuality::{Cinematic, Low};
+        let mut stats = FrameStats::default();
+        for _ in 0..16 {
+            stats.record_seconds(1.0 / 9.0, 0.002);
+        }
+        let sample = stats.summary().unwrap();
+        assert_eq!(sample.adapt_quality(60, Cinematic, Cinematic), Low);
+        assert_eq!(sample.adapt_quality(15, Cinematic, Cinematic), Cinematic);
+    }
+
     #[test]
     fn adaptive_quality_distinguishes_intentional_caps_from_missed_frames() {
         use crate::leviathan_scene::SceneQuality;

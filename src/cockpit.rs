@@ -5598,11 +5598,11 @@ impl eframe::App for Cockpit {
                 self.frame_limit.min(s.throttle.recommended_frame_cap)
             })
             .clamp(15, 144);
-        if let Some(summary) = self.displayed_frame_summary.filter(|_| {
+        if let Some(summary) = self.displayed_frame_summary.filter(|sample| {
             cadence.is_some()
                 && self.adaptive_lod
                 && !self.reduced_motion
-                && frame_number.is_multiple_of(60)
+                && (frame_number.is_multiple_of(60) || sample.severely_over_budget(effective_fps))
         }) {
             let quality =
                 summary.adapt_quality(effective_fps, self.effective_quality, self.quality);

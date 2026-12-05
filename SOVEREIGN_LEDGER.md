@@ -1162,3 +1162,12 @@ before starting a new run.
 When the configured wallet has no selected market, the cockpit holds
 wallet-scoped research and explains the missing scope. The public
 historical defaults remain available before a wallet is configured.
+
+### Fast graphics fallback for sustained stalls
+
+Adaptive graphics now drops directly to Low when at least 16 samples
+show sustained severe cadence loss relative to the configured target.
+The 9 FPS regression exercises the early fallback and checks that
+the same sample does not trigger it at an intentional 15 Hz target.
+The cause of the reported slowdown in the owner’s Windows session
+and sustained native performance after the change remain unverified.
