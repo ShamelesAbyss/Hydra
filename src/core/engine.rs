@@ -1643,17 +1643,20 @@ impl Engine {
         let mut occupied = BTreeMap::new();
         let mut sym_exposure: BTreeMap<String, Decimal> = BTreeMap::new();
         let mut total_exposure = Decimal::ZERO;
+        let mut exposure_known = true;
         for p in &open {
-            let mark_px = snapshots
+            let notional = snapshots
                 .iter()
                 .find(|s| s.symbol == p.symbol && s.mid.is_finite() && s.mid > 0.0)
-                .map(|s| s.mid);
-            if let Some(m) = mark_px {
-                let ntl = Decimal::try_from(p.size.abs() * m).unwrap_or(Decimal::ZERO);
+                .and_then(|s| Decimal::try_from(p.size.abs() * s.mid).ok())
+                .filter(|amount| *amount > Decimal::ZERO);
+            if let Some(ntl) = notional {
                 total_exposure += ntl;
                 *sym_exposure
                     .entry(p.symbol.clone())
                     .or_insert(Decimal::ZERO) += ntl;
+            } else {
+                exposure_known = false;
             }
             occupied.insert(
                 p.symbol.clone(),
@@ -1799,7 +1802,11 @@ impl Engine {
         let budget = PlanningBudget {
             approved_symbols: watchlist.into_iter().collect(),
             excluded_symbols: std::collections::BTreeSet::new(),
-            total_remaining_notional: (max_tot - total_exposure).max(Decimal::ZERO),
+            total_remaining_notional: if exposure_known {
+                (max_tot - total_exposure).max(Decimal::ZERO)
+            } else {
+                Decimal::ZERO
+            },
             per_symbol_remaining_notional: per_sym_rem,
             occupied_symbols: occupied,
             confidence_floor: crate::fang_engine::DEFAULT_PLANNING_CONFIDENCE_FLOOR,

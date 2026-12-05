@@ -1342,3 +1342,10 @@ still apply.
 The wallet replacement regression selects a different account before the
 proof task starts. It checks that the task rejects the change before
 creating a work directory or connecting to the venue.
+
+### FANG planning holds entries when exposure cannot be valued
+
+The engine now gives the planner zero remaining entry budget when any
+open position lacks a usable mark or has invalid notional. Unknown
+exposure can no longer appear as free capacity in the candidate planner.
+The execution-time account and market evidence checks still apply.
