@@ -1,5 +1,12 @@
 # Release verification
 
+Current main candidate `ed42339` built the native Windows WGPU cockpit
+with the development profile. In an isolated Treasury launch at a 60 Hz
+target, a 120-update sample had a 17.07 ms median interval, 17.50 ms
+95th percentile and 161.81 ms maximum. The longest UI build was 2.89 ms.
+This is a clean-profile startup sample. Sustained capture, funded Windows
+activation and exchange-backed Testnet settlement remain open.
+
 All five exact-tag GitHub Actions jobs passed for v2.2.9. The
 isolated Windows headless suite passed 545 tests. Independent downloads
 matched the checksums and Evolution manifest for all four packages at
