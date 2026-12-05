@@ -63,6 +63,8 @@ pub struct TestnetQualifyReport {
     #[serde(default)]
     pub verified_net_settlement_usdc: Option<Decimal>,
     #[serde(default)]
+    pub verified_settlement_qty: Option<Decimal>,
+    #[serde(default)]
     pub settlement_hold_reason: Option<String>,
     pub scenario_passed: bool,
     pub failure_reason: Option<String>,
@@ -150,7 +152,7 @@ async fn settle_proof_fills<'a>(
     symbol: &str,
     fills: impl Iterator<Item = &'a crate::ledger::ExchangeFill>,
     expected_qty: Decimal,
-) -> Result<Decimal> {
+) -> Result<(Decimal, Decimal)> {
     let mut settlement = crate::settlement::SettlementEngine::new();
     let mut first_ms = i64::MAX;
     let mut last_ms = 0;
@@ -191,7 +193,7 @@ async fn settle_proof_fills<'a>(
         verified_qty == expected_qty,
         "verified settlement quantity {verified_qty} differs from proof quantity {expected_qty}"
     );
-    Ok(verified_net)
+    Ok((verified_qty, verified_net))
 }
 
 #[cfg(test)]
@@ -369,6 +371,7 @@ pub async fn run_testnet_scenario(
         zero_residual_orders: false,
         zero_residual_exposure: false,
         verified_net_settlement_usdc: None,
+        verified_settlement_qty: None,
         settlement_hold_reason: None,
         scenario_passed: false,
         failure_reason: None,
@@ -573,7 +576,10 @@ pub async fn run_testnet_scenario(
         let proof_fills = matching_proof_fills(&fills, &buy_intent, &buy_res)
             .chain(matching_proof_fills(&fills, &close_intent, &close_res));
         match settle_proof_fills(venue.as_ref(), &params.symbol, proof_fills, filled_dec).await {
-            Ok(net) => report.verified_net_settlement_usdc = Some(net),
+            Ok((quantity, net)) => {
+                report.verified_settlement_qty = Some(quantity);
+                report.verified_net_settlement_usdc = Some(net);
+            }
             Err(error) => report.settlement_hold_reason = Some(crate::telemetry::redact_diagnostic(&format!("{error:#}"))),
         }
         Ok(())

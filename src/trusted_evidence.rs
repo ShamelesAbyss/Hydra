@@ -521,6 +521,15 @@ impl TrustStore {
                         && quantity("observed_close_qty") == Some(expected),
                     "testnet artifact entry and close quantities must match the expected quantity"
                 );
+                let present = |field: &str| v.get(field).is_some_and(|value| !value.is_null());
+                if present("verified_net_settlement_usdc") || present("verified_settlement_qty") {
+                    ensure!(
+                        quantity("verified_net_settlement_usdc").is_some()
+                            && quantity("verified_settlement_qty") == Some(expected)
+                            && !present("settlement_hold_reason"),
+                        "testnet settlement claim requires verified net USDC for the full proof quantity"
+                    );
+                }
             }
         }
         Ok(())
@@ -692,6 +701,15 @@ mod tests {
         assert!(verify(&artifact).is_err());
         artifact["observed_close_qty"] = serde_json::json!("0.002");
         assert!(verify(&artifact).is_ok());
+        artifact["verified_net_settlement_usdc"] = serde_json::json!("-0.03");
+        assert!(verify(&artifact).is_err());
+        artifact["verified_settlement_qty"] = serde_json::json!("0.001");
+        assert!(verify(&artifact).is_err());
+        artifact["verified_settlement_qty"] = serde_json::json!("0.002");
+        assert!(verify(&artifact).is_ok());
+        artifact["settlement_hold_reason"] = serde_json::json!("missing funding");
+        assert!(verify(&artifact).is_err());
+        artifact["settlement_hold_reason"] = serde_json::Value::Null;
         artifact
             .as_object_mut()
             .unwrap()

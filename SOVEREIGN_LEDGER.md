@@ -1297,3 +1297,12 @@ does not assign a global venue convention. Partial attribution, missing
 fees, ambiguous values or disagreements retain the existing holds.
 Verified net PnL still subtracts attributed entry and exit fees and
 includes only covered funding.
+
+### Trusted Testnet settlement claims require the full closed quantity
+
+The proof now stores the settled quantity next to verified net USDC.
+TrustStore rejects a settlement claim without the full expected quantity,
+without a usable net amount, or with a simultaneous settlement hold.
+Functional proof artifacts that make no settlement claim retain their
+existing meaning. The regression covers missing, partial and conflicting
+settlement evidence.
