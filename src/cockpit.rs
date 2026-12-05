@@ -1878,6 +1878,20 @@ impl Cockpit {
             );
             return;
         }
+        let available_capital = if self.treasury.is_wallet_configured() {
+            let Some(capital) = self
+                .treasury
+                .discovered_available_capital_usd()
+                .filter(|_| self.treasury.is_venue_verified())
+            else {
+                self.engine_ipc_notice =
+                    Some("Verify wallet collateral before starting wallet-scoped research.".into());
+                return;
+            };
+            Some(capital)
+        } else {
+            None
+        };
         let out_dir = self.base_data_dir.join(net.slug()).join("research");
         let handle = self.task_registry.register(
             "auto-research",
@@ -1899,7 +1913,9 @@ impl Cockpit {
                 let trust = crate::trusted_evidence::TrustStore::open_default().ok();
                 if let Some((path, digest)) = trust
                     .as_ref()
-                    .filter(|_| net.is_mainnet() && reuse_saved && !shadow)
+                    .filter(|_| {
+                        net.is_mainnet() && reuse_saved && !shadow && available_capital.is_none()
+                    })
                     .and_then(|trust| {
                         crate::autonomy::find_qualified_mainnet_strategy(&out_dir, trust, &cancel)
                     })
@@ -1921,13 +1937,14 @@ impl Cockpit {
                     ctx.request_repaint();
                     return;
                 }
-                let res = crate::autonomy::run_autonomous_research_cycle(
+                let res = crate::autonomy::run_research_with_capital(
                     net,
                     &syms,
                     &out_dir,
                     trust.as_ref(),
                     &cancel,
                     Some(&handle),
+                    available_capital,
                 );
                 let res = res.and_then(|outcome| {
                     let proposed_config =

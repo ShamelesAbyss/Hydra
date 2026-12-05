@@ -298,10 +298,27 @@ pub fn evaluate_and_record_historical_oos(
     embargo_bars: usize,
     trust_store: Option<&crate::trusted_evidence::TrustStore>,
 ) -> Result<(StrategyAcceptanceVerdict, serde_json::Value)> {
+    evaluate_historical_oos_with_execution(
+        ds,
+        fang_cfg,
+        folds,
+        embargo_bars,
+        trust_store,
+        &crate::oracle_research::ExecutionModelConfig::default(),
+    )
+}
+
+pub(crate) fn evaluate_historical_oos_with_execution(
+    ds: &crate::oracle_research::MultiMarketDataset,
+    fang_cfg: &crate::fang_engine::UnifiedStrategyConfig,
+    folds: usize,
+    embargo_bars: usize,
+    trust_store: Option<&crate::trusted_evidence::TrustStore>,
+    exec: &crate::oracle_research::ExecutionModelConfig,
+) -> Result<(StrategyAcceptanceVerdict, serde_json::Value)> {
     let (ts, dataset_sha3) = ds.validate_and_fingerprint()?;
     let config_sha3 = fang_cfg.config_sha3()?;
-    let exec = crate::oracle_research::ExecutionModelConfig::default();
-    let portfolio = crate::oracle_research::simulate_portfolio(ds, fang_cfg, &exec)?;
+    let portfolio = crate::oracle_research::simulate_portfolio(ds, fang_cfg, exec)?;
     let fold_count = folds.max(2);
     let min_test = exec.warmup_bars + exec.latency_bars + 2;
     let test_bars = (ts.len() / (fold_count + 2)).max(min_test);
@@ -316,13 +333,13 @@ pub fn evaluate_and_record_historical_oos(
         test_bars,
         test_bars,
         fang_cfg,
-        &exec,
+        exec,
     )?;
     let mut oos_bar_returns: Vec<f64> = Vec::new();
     for f in &wf.folds {
         let fold_ds = ds.slice_range(f.test_range.0, f.test_range.1)?;
         let (_, fold_bars) =
-            crate::oracle_research::simulate_portfolio_with_bar_returns(&fold_ds, fang_cfg, &exec)?;
+            crate::oracle_research::simulate_portfolio_with_bar_returns(&fold_ds, fang_cfg, exec)?;
         oos_bar_returns.extend(fold_bars);
     }
     let boot = if oos_bar_returns.len() < 10 {
@@ -353,6 +370,7 @@ pub fn evaluate_and_record_historical_oos(
         "config_sha3": config_sha3,
         "dataset_sha3_256": dataset_sha3,
         "registry_version": crate::fang_engine::REGISTRY_VERSION,
+        "execution_model": exec,
         "portfolio": portfolio,
         "walk_forward": wf,
         "bootstrap_ci": boot,

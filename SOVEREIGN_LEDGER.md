@@ -1185,3 +1185,19 @@ replay and checks the simulated entry cost including fees. Older
 datasets without an instrument specification retain the $10 model
 default. The regression raises both markets’ minimums above starting
 equity and requires the otherwise trading replay to produce no trades.
+
+### Wallet capital drives the research execution model
+
+Cockpit research for a configured wallet starts with positively verified
+available capital. GENESIS development ranking and ORACLE holdout and
+walk-forward use the same execution model, recorded with the acceptance
+report. A wallet-scoped run performs this evaluation even when a prior
+public strategy artifact is available. Public research without a wallet
+keeps its default simulation balance. The $19.88 regression checks that
+a below-minimum candidate produces no simulated holdout trade.
+
+The earlier frame-fallback build sampled 120 native WGPU startup
+updates at a 60 Hz target. It averaged 56.23 updates per second with
+an 18.03 ms 95th-percentile interval and one 218.96 ms maximum.
+This confirms the startup sample reached a responsive cadence. It
+does not verify sustained preview delivery or the owner’s session.

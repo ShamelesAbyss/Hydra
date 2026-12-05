@@ -12,8 +12,8 @@ use crate::config::AppConfig;
 use crate::core::Candle;
 use crate::fang_engine::{StrategyFamily, UnifiedStrategyConfig};
 use crate::genesis_nsga2::{run_nsga2_campaign_with_cancel, Nsga2Options};
-use crate::oracle_research::{InstrumentSpec, MultiMarketDataset};
-use crate::qualification::{evaluate_and_record_historical_oos, StrategyAcceptanceVerdict};
+use crate::oracle_research::{ExecutionModelConfig, InstrumentSpec, MultiMarketDataset};
+use crate::qualification::{evaluate_historical_oos_with_execution, StrategyAcceptanceVerdict};
 use crate::testnet_qualify::{run_testnet_scenario, TestnetQualifyReport, TestnetScenarioParams};
 use crate::treasury::{TradingNetwork, TreasuryStore};
 use crate::trusted_evidence::TrustStore;
@@ -678,6 +678,26 @@ pub fn evaluate_dataset_autonomously(
     cancel: &AtomicBool,
     task: Option<&TaskCancelHandle>,
 ) -> Result<AutonomousResearchOutcome> {
+    evaluate_dataset_with_execution(
+        ds,
+        network,
+        output_dir,
+        trust_store,
+        cancel,
+        task,
+        ExecutionModelConfig::default(),
+    )
+}
+
+fn evaluate_dataset_with_execution(
+    ds: &MultiMarketDataset,
+    network: TradingNetwork,
+    output_dir: &Path,
+    trust_store: Option<&TrustStore>,
+    cancel: &AtomicBool,
+    task: Option<&TaskCancelHandle>,
+    exec: ExecutionModelConfig,
+) -> Result<AutonomousResearchOutcome> {
     ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
     std::fs::create_dir_all(output_dir)?;
     let (ts, _) = ds.validate_and_fingerprint()?;
@@ -707,7 +727,7 @@ pub fn evaluate_dataset_autonomously(
         max_workers: 2,
         min_trades_required: 2,
         max_drawdown_cap_pct: 25.0,
-        ..Default::default()
+        exec,
     };
     let development = ds.slice_range(0, train_bars)?;
     // GENESIS has its own train/validation split inside the development data.
@@ -795,12 +815,13 @@ pub fn evaluate_dataset_autonomously(
     }
     ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
     let holdout_ds = ds.slice_range(train_bars + embargo_bars, ts.len())?;
-    let (verdict, report_json) = evaluate_and_record_historical_oos(
+    let (verdict, report_json) = evaluate_historical_oos_with_execution(
         &holdout_ds,
         &best_cfg,
         3,
         embargo_bars.min(8),
         trust_store,
+        &nsga_opts.exec,
     )?;
     ensure!(!cancel.load(Ordering::SeqCst), "research cancelled");
     let config_sha3 = best_cfg.config_sha3()?;
@@ -890,6 +911,34 @@ pub fn run_autonomous_research_cycle(
     cancel: &AtomicBool,
     task: Option<&TaskCancelHandle>,
 ) -> Result<AutonomousResearchOutcome> {
+    run_research_with_capital(
+        network,
+        symbols,
+        output_dir,
+        trust_store,
+        cancel,
+        task,
+        None,
+    )
+}
+
+pub(crate) fn run_research_with_capital(
+    network: TradingNetwork,
+    symbols: &[String],
+    output_dir: &Path,
+    trust_store: Option<&TrustStore>,
+    cancel: &AtomicBool,
+    task: Option<&TaskCancelHandle>,
+    available_capital: Option<rust_decimal::Decimal>,
+) -> Result<AutonomousResearchOutcome> {
+    let mut exec = ExecutionModelConfig::default();
+    if let Some(capital) = available_capital {
+        use rust_decimal::prelude::ToPrimitive;
+        exec.initial_equity = capital
+            .to_f64()
+            .filter(|v| *v > 0.0)
+            .context("Wallet research requires positive verified available capital")?;
+    }
     if let Some(t) = task {
         t.update(
             10,
@@ -900,7 +949,7 @@ pub fn run_autonomous_research_cycle(
         );
     }
     let ds = fetch_public_market_dataset(network, symbols, "1h", 720, cancel)?;
-    evaluate_dataset_autonomously(&ds, network, output_dir, trust_store, cancel, task)
+    evaluate_dataset_with_execution(&ds, network, output_dir, trust_store, cancel, task, exec)
 }
 
 /// Runs functional Testnet qualification using the isolated Testnet `TreasuryStore` (zero CLI,
@@ -1133,6 +1182,28 @@ mod tests {
         );
         trust.revoke(&record.record_id).unwrap();
         assert!(find_qualified_mainnet_strategy(root.path(), &trust, &cancel).is_none());
+    }
+
+    #[test]
+    fn wallet_research_uses_available_capital_for_its_holdout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ds = sample_dataset(0.12, 160);
+        let cancel = AtomicBool::new(false);
+        let report = evaluate_dataset_with_execution(
+            &ds,
+            TradingNetwork::Mainnet,
+            tmp.path(),
+            None,
+            &cancel,
+            None,
+            ExecutionModelConfig {
+                initial_equity: 19.88,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.trades_count, 0);
+        assert!(!report.qualified_for_mainnet);
     }
 
     #[test]
