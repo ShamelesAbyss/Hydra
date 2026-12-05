@@ -1156,3 +1156,9 @@ when host load calls for a research pause. Public historical preparation
 can still run before a Mainnet wallet is set up. Configured wallets
 wait for discovery, and public-paper preparation rechecks evidence
 before starting a new run.
+
+### Research holds when a wallet has no selected market
+
+When the configured wallet has no selected market, the cockpit holds
+wallet-scoped research and explains the missing scope. The public
+historical defaults remain available before a wallet is configured.

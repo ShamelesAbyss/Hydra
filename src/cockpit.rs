@@ -1865,13 +1865,20 @@ impl Cockpit {
             return;
         }
         let net = self.selected_network;
-        let out_dir = self.base_data_dir.join(net.slug()).join("research");
         let syms: Vec<String> = self
             .pilot_symbols_csv
             .split(',')
             .map(|s| s.trim().to_ascii_uppercase())
             .filter(|s| !s.is_empty())
             .collect();
+        if self.treasury.is_wallet_configured() && syms.is_empty() {
+            self.engine_ipc_notice = Some(
+                "Wallet-scoped research is waiting for an eligible market. Review the proposed session boundaries."
+                    .into(),
+            );
+            return;
+        }
+        let out_dir = self.base_data_dir.join(net.slug()).join("research");
         let handle = self.task_registry.register(
             "auto-research",
             crate::autonomy::TaskKind::AutonomousResearch,
