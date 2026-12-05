@@ -2106,6 +2106,15 @@ impl Cockpit {
         if self.auto_testnet_proof_rx.is_some() {
             return;
         }
+        if !self.selected_network.is_testnet() || !self.treasury_ready_for_activation() {
+            self.auto_testnet_proof_note = Some(
+                "Verify and authorize the dedicated Testnet wallet before running proof.".into(),
+            );
+            return;
+        }
+        let Some(wallet) = self.verified_wallet_scope() else {
+            return;
+        };
         let work_root = self.base_data_dir.join("testnet").join("qualify_probe");
         let notional = match crate::testnet_qualify::parse_proof_budget(&self.pilot_max_order_usd) {
             Ok(notional) => notional,
@@ -2129,13 +2138,14 @@ impl Cockpit {
                 let res = (|| -> anyhow::Result<String> {
                     let tstore = crate::treasury::TreasuryStore::default_testnet_store()?;
                     let trust = crate::trusted_evidence::TrustStore::open_default()?;
-                    let rep = crate::autonomy::run_auto_testnet_qualification(
+                    let rep = crate::autonomy::run_auto_testnet_qualification_for_wallet(
                         &tstore,
                         &trust,
                         &work_root,
                         notional,
                         &cancel,
                         Some(&handle),
+                        Some((&wallet.wallet, &wallet.signer)),
                     )?;
                     Ok(format!(
                         "Testnet proof passed={} ({}, equity=${:.2}, stop verified={}, position flat={}, no resting orders={}, settlement={})",
@@ -3418,13 +3428,14 @@ impl Cockpit {
                     if ui
                         .add_enabled(
                             !tn_busy && treasury_ok && !engine_owns_wallet,
-                            egui::Button::new("Run Automated Testnet Proof"),
+                            egui::Button::new("Run Testnet proof trade"),
                         )
                         .on_disabled_hover_text(if engine_owns_wallet {
                             "Finish the supervised Testnet session and shut down its worker before running proof on this wallet."
                         } else {
                             "Verify and authorize the dedicated Testnet wallet first. Check Active Tasks if a proof is running."
                         })
+                        .on_hover_text("Places and closes a Testnet position within the reviewed order budget.")
                 .clicked()
                     {
                         self.start_auto_testnet_proof(ui.ctx());

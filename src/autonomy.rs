@@ -962,6 +962,26 @@ pub fn run_auto_testnet_qualification(
     cancel: &AtomicBool,
     task: Option<&TaskCancelHandle>,
 ) -> Result<TestnetQualifyReport> {
+    run_auto_testnet_qualification_for_wallet(
+        testnet_store,
+        trust_store,
+        work_root,
+        notional_usd,
+        cancel,
+        task,
+        None,
+    )
+}
+
+pub(crate) fn run_auto_testnet_qualification_for_wallet(
+    testnet_store: &TreasuryStore,
+    trust_store: &TrustStore,
+    work_root: &Path,
+    notional_usd: f64,
+    cancel: &AtomicBool,
+    task: Option<&TaskCancelHandle>,
+    reviewed_identity: Option<(&str, &str)>,
+) -> Result<TestnetQualifyReport> {
     ensure!(
         !cancel.load(Ordering::SeqCst),
         "testnet qualification cancelled"
@@ -970,6 +990,11 @@ pub fn run_auto_testnet_qualification(
     let profile = testnet_store.load_profile()?.ok_or_else(|| {
         anyhow!("Configure and authorize a Testnet wallet before running functional proof")
     })?;
+    ensure!(
+        reviewed_identity.is_none_or(|(wallet, signer)| profile.dedicated_wallet_address.eq_ignore_ascii_case(wallet)
+            && profile.derived_signer_address.eq_ignore_ascii_case(signer)),
+        "The Testnet wallet or signer changed after review. Verify the dedicated wallet again before running proof."
+    );
     ensure!(
         testnet_store.has_protected_key() && profile.wallet_authorized && profile.risk_acknowledged,
         "Testnet Treasury wallet must be authorized with risk disclosure acknowledged"
@@ -1006,6 +1031,13 @@ pub fn run_auto_testnet_qualification(
         )
         .await?;
         let venue: Arc<dyn crate::adapters::VenueAdapter> = Arc::new(adapter);
+        ensure!(
+            venue.account_identity().is_some_and(|(wallet, signer)| {
+                wallet.eq_ignore_ascii_case(&profile.dedicated_wallet_address)
+                    && signer.eq_ignore_ascii_case(&profile.derived_signer_address)
+            }),
+            "The Testnet adapter does not match the reviewed wallet and signer"
+        );
         let constraints = venue.instrument_constraints().await?;
         let budget = rust_decimal::Decimal::try_from(notional_usd)?;
         let positions = venue.open_positions().await?;

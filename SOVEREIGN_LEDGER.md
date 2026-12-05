@@ -1329,3 +1329,12 @@ fill evidence within a bounded retry window. It retries a failed funding
 read once. Retries never resubmit entry, protection or closure. The
 controlled case hides the first close read and verifies that the proof
 settles with exactly the original two fills.
+
+### Testnet proof trades stay bound to the reviewed wallet
+
+The cockpit identifies the verified wallet and signer when the owner
+starts a proof trade. The worker checks them against Treasury before
+opening the signer and against the constructed adapter before any
+submission. The existing control now identifies itself as a Testnet
+trade. The wallet ownership lock, proof budget and Testnet isolation
+still apply.
