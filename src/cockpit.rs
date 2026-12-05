@@ -428,8 +428,16 @@ fn preparation_research_waits_for_successful_market_discovery() {
     );
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ResearchWalletScope {
+    wallet: String,
+    signer: String,
+    available_capital: rust_decimal::Decimal,
+}
+
 struct ResearchJob {
     generation: u64,
+    wallet_scope: Option<ResearchWalletScope>,
     cancel: Arc<AtomicBool>,
     receiver: Receiver<Result<ResearchJobResult, String>>,
 }
@@ -1860,6 +1868,18 @@ impl Cockpit {
         ));
     }
 
+    fn research_wallet_scope(&self) -> Option<ResearchWalletScope> {
+        if !self.treasury.is_wallet_configured() || !self.treasury.is_venue_verified() {
+            return None;
+        }
+        let profile = self.treasury.profile()?;
+        Some(ResearchWalletScope {
+            wallet: profile.dedicated_wallet_address.clone(),
+            signer: profile.derived_signer_address.clone(),
+            available_capital: self.treasury.discovered_available_capital_usd()?,
+        })
+    }
+
     fn start_autonomous_research(&mut self, ctx: &egui::Context, reuse_saved: bool, shadow: bool) {
         if self.auto_research_rx.is_some() || self.supervised_session_active() {
             return;
@@ -1878,20 +1898,13 @@ impl Cockpit {
             );
             return;
         }
-        let available_capital = if self.treasury.is_wallet_configured() {
-            let Some(capital) = self
-                .treasury
-                .discovered_available_capital_usd()
-                .filter(|_| self.treasury.is_venue_verified())
-            else {
-                self.engine_ipc_notice =
-                    Some("Verify wallet collateral before starting wallet-scoped research.".into());
-                return;
-            };
-            Some(capital)
-        } else {
-            None
-        };
+        let wallet_scope = self.research_wallet_scope();
+        if self.treasury.is_wallet_configured() && wallet_scope.is_none() {
+            self.engine_ipc_notice =
+                Some("Verify wallet collateral before starting wallet-scoped research.".into());
+            return;
+        }
+        let available_capital = wallet_scope.as_ref().map(|scope| scope.available_capital);
         let out_dir = self.base_data_dir.join(net.slug()).join("research");
         let handle = self.task_registry.register(
             "auto-research",
@@ -1902,6 +1915,7 @@ impl Cockpit {
         let (tx, rx) = mpsc::sync_channel(1);
         self.auto_research_rx = Some(ResearchJob {
             generation: self.engine_ipc_network_generation,
+            wallet_scope,
             cancel: cancel.clone(),
             receiver: rx,
         });
@@ -2177,9 +2191,18 @@ impl Cockpit {
                 )),
             };
             if let Some(res) = res {
+                let current_wallet_scope = job.wallet_scope.is_some()
+                    == self.treasury.is_wallet_configured()
+                    && job.wallet_scope == self.research_wallet_scope();
                 self.auto_research_rx = None;
                 match res {
                     _ if !current_scope => {}
+                    _ if !current_wallet_scope => {
+                        self.engine_ipc_notice = Some("Wallet, signer or available collateral changed during research. The result was not applied.".into());
+                        if self.next_preparation_cycle.is_some() {
+                            self.next_preparation_cycle = Some(frame_start);
+                        }
+                    }
                     Ok(ResearchJobResult::Evaluated {
                         outcome: out,
                         proposed_config,

@@ -1201,3 +1201,11 @@ updates at a 60 Hz target. It averaged 56.23 updates per second with
 an 18.03 ms 95th-percentile interval and one 218.96 ms maximum.
 This confirms the startup sample reached a responsive cadence. It
 does not verify sustained preview delivery or the owner’s session.
+
+### Research results stay within the initiating wallet scope
+
+Cockpit research records the wallet, signer and available collateral
+used at launch. At completion, the cockpit compares them with current
+verified Treasury state. It discards a result for a changed scope and
+reschedules research when automatic preparation is enabled. Public
+research cannot fill the strategy slot after a wallet is configured.
