@@ -175,6 +175,20 @@ pub struct TrustedReadiness {
     pub all_satisfied: bool,
 }
 
+fn verified_evidence_summary(kind: TrustedEvidenceKind, artifact: &[u8]) -> String {
+    if kind != TrustedEvidenceKind::TestnetExecutionProof {
+        return "verified".into();
+    }
+    let net = serde_json::from_slice::<serde_json::Value>(artifact)
+        .ok()
+        .and_then(|v| v.get("verified_net_settlement_usdc").cloned())
+        .and_then(|v| serde_json::from_value::<rust_decimal::Decimal>(v).ok());
+    match net {
+        Some(amount) => format!("Functional proof verified with net settlement of {amount} USDC"),
+        None => "Functional proof verified. Financial settlement remains unverified.".into(),
+    }
+}
+
 /// Local authenticated evidence bundle (`<root>/trust.key`, `<root>/<kind>/<id>/{record,artifact}.json`).
 #[derive(Debug, Clone)]
 pub struct TrustStore {
@@ -553,7 +567,7 @@ impl TrustStore {
         fingerprint: Option<&str>,
     ) -> EvidenceKindStatus {
         let dir = self.root.join(kind.dir_name());
-        let mut best: Option<(i64, String, i64)> = None;
+        let mut best: Option<(i64, String, i64, String)> = None;
         let mut last_reason = format!("no {} evidence recorded", kind.dir_name());
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for e in entries.flatten() {
@@ -570,12 +584,14 @@ impl TrustStore {
                         Ok(()) => {
                             if best
                                 .as_ref()
-                                .is_none_or(|(ts, _, _)| rec.produced_at_ms > *ts)
+                                .is_none_or(|(ts, _, _, _)| rec.produced_at_ms > *ts)
                             {
+                                let reason = verified_evidence_summary(kind, &art);
                                 best = Some((
                                     rec.produced_at_ms,
                                     rec.record_id.clone(),
                                     rec.expires_at_ms,
+                                    reason,
                                 ));
                             }
                         }
@@ -586,12 +602,12 @@ impl TrustStore {
             }
         }
         match best {
-            Some((_, id, expires_at_ms)) => EvidenceKindStatus {
+            Some((_, id, expires_at_ms, reason)) => EvidenceKindStatus {
                 kind,
                 satisfied: true,
                 record_id: Some(id),
                 expires_at_ms: Some(expires_at_ms),
-                reason: "verified".into(),
+                reason,
             },
             None => EvidenceKindStatus {
                 kind,
@@ -710,6 +726,15 @@ mod tests {
         artifact["settlement_hold_reason"] = serde_json::json!("missing funding");
         assert!(verify(&artifact).is_err());
         artifact["settlement_hold_reason"] = serde_json::Value::Null;
+        let authenticated =
+            store.latest_valid(TrustedEvidenceKind::TestnetExecutionProof, &binding, now);
+        assert!(authenticated.satisfied);
+        assert!(authenticated.reason.contains("settlement"));
+        assert!(verified_evidence_summary(
+            TrustedEvidenceKind::TestnetExecutionProof,
+            &serde_json::to_vec(&artifact).unwrap()
+        )
+        .contains("-0.03 USDC"));
         artifact
             .as_object_mut()
             .unwrap()

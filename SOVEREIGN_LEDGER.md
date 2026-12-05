@@ -1306,3 +1306,11 @@ without a usable net amount, or with a simultaneous settlement hold.
 Functional proof artifacts that make no settlement claim retain their
 existing meaning. The regression covers missing, partial and conflicting
 settlement evidence.
+
+### Readiness distinguishes functional Testnet proof from settlement
+
+TrustStore now summarizes the financial outcome from the selected
+authenticated Testnet artifact. Existing readiness surfaces display
+either its verified net USDC or that financial settlement remains
+unverified. The distinction survives cockpit restart. Functional
+evidence eligibility is unchanged.
