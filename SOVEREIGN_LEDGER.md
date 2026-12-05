@@ -1134,3 +1134,16 @@ opens Treasury for a missing wallet. After Treasury verifies the new
 wallet and discovers markets, research can start on the next cockpit
 update. Discovery still in progress or missing evidence keeps the
 request waiting. Failed discovery defers the research cycle.
+
+When wallet discovery cannot start, Awaken routes the failure through the
+same preparation scheduler. A missing discovery worker no longer lets a
+configured wallet start research using an unverified market scope.
+
+### Published v2.2.9 package verification
+
+Exact-tag run 47426403248 passed all five jobs and published v2.2.9.
+The standalone SHA-256 is
+`77f9a44204f21e3091f3afefdb85e8ffcd0e855c2b36bc0db9f8c6cfc09be99c`.
+All four public packages matched the release manifest. The published
+standalone started cleanly on Windows with a new dormant profile.
+TEST_RESULTS.md records the native startup sample and its limits.

@@ -1,5 +1,18 @@
 # Release verification
 
+All five exact-tag GitHub Actions jobs passed for v2.2.9. The
+isolated Windows headless suite passed 545 tests. Independent downloads
+matched the checksums and Evolution manifest for all four packages at
+`3862a7b`. The portable ZIP contains two cockpit executables identical
+to the standalone. Both ZIPs preserve the tagged README and memorial.
+
+The published standalone opened a responsive WGPU window and initialized
+dormant history in a new Windows profile. At the 60 Hz target, an initial
+120-update sample had a 14.13 ms 95th-percentile interval and a 32.68 ms
+maximum. The sample also recorded extra repaints above the configured
+target. Encoded preview playback, funded activation and exchange-backed
+Testnet execution remain open verification items.
+
 The Windows v2.2.9 candidate passed 605 offline desktop all-targets tests.
 Its dev-profile WGPU cockpit opened a responsive window in a clean
 profile. At a 60 Hz target, 120 startup updates measured 17.07 ms median,

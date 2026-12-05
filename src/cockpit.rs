@@ -3174,7 +3174,11 @@ impl Cockpit {
                             self.treasury.trigger_active_wallet_discovery(ui.ctx());
                         }
                         if prepare_research {
-                            if self.treasury.verifying() {
+                            let wait_for_wallet_discovery = self.treasury.is_wallet_configured()
+                                && (!self.treasury.is_venue_verified()
+                                    || self.treasury.verifying()
+                                    || self.treasury.verification_error().is_some());
+                            if wait_for_wallet_discovery {
                                 self.research_waiting_for_discovery =
                                     Some(ResearchAfterDiscovery::InitialPreparation);
                                 self.next_preparation_cycle = Some(Instant::now());
