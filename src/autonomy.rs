@@ -1098,6 +1098,39 @@ mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
 
+    #[test]
+    fn proof_refuses_replaced_wallet_before_creating_work_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let testnet = TreasuryStore::new(root.path().join("testnet"));
+        let mainnet = TreasuryStore::new(root.path().join("mainnet"));
+        let test_key = format!("0x{:064x}", 1);
+        let replacement = crate::hyperliquid_wire::derive_address(&test_key).unwrap();
+        testnet
+            .save_offering_for_network(
+                TradingNetwork::Testnet,
+                Some(&mainnet),
+                &replacement,
+                &test_key,
+                true,
+                true,
+            )
+            .unwrap();
+        let work = root.path().join("proof");
+        let trust = TrustStore::at_root(root.path().join("trust"));
+        let error = run_auto_testnet_qualification_for_wallet(
+            &testnet,
+            &trust,
+            &work,
+            19.88,
+            &AtomicBool::new(false),
+            None,
+            Some(("0x0000000000000000000000000000000000000001", &replacement)),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("changed after review"));
+        assert!(!work.exists());
+    }
+
     fn sample_dataset(drift: f64, bars: usize) -> MultiMarketDataset {
         let start = Utc::now() - ChronoDuration::hours(bars as i64 + 5);
         let mut sym_bars = Vec::with_capacity(bars);

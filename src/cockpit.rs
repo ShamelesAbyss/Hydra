@@ -3132,7 +3132,7 @@ impl Cockpit {
                         ),
                         TrustedEvidenceKind::TestnetExecutionProof => (
                             "Testnet execution",
-                            "Authorize a dedicated Testnet wallet and run Automated Testnet Proof on that network.",
+                            "Authorize a dedicated Testnet wallet and select Run Testnet proof trade on that network.",
                         ),
                     };
                     ui.label(format!(

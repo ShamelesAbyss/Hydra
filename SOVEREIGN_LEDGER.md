@@ -1338,3 +1338,7 @@ opening the signer and against the constructed adapter before any
 submission. The existing control now identifies itself as a Testnet
 trade. The wallet ownership lock, proof budget and Testnet isolation
 still apply.
+
+The wallet replacement regression selects a different account before the
+proof task starts. It checks that the task rejects the change before
+creating a work directory or connecting to the venue.
