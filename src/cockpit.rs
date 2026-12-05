@@ -429,7 +429,7 @@ fn preparation_research_waits_for_successful_market_discovery() {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct ResearchWalletScope {
+struct VerifiedWalletScope {
     wallet: String,
     signer: String,
     available_capital: rust_decimal::Decimal,
@@ -437,7 +437,7 @@ struct ResearchWalletScope {
 
 struct ResearchJob {
     generation: u64,
-    wallet_scope: Option<ResearchWalletScope>,
+    wallet_scope: Option<VerifiedWalletScope>,
     cancel: Arc<AtomicBool>,
     receiver: Receiver<Result<ResearchJobResult, String>>,
 }
@@ -466,12 +466,17 @@ fn load_verified_research_config(
     Ok(Box::new(config))
 }
 
-struct PendingActivation {
-    network: crate::treasury::TradingNetwork,
+struct ApprovedPilotScope {
     limits: crate::live_gate::MonitoredPilotLimits,
     consent: String,
     expected_strategy: String,
     expected_risk: String,
+    wallet: VerifiedWalletScope,
+}
+
+struct PendingActivation {
+    network: crate::treasury::TradingNetwork,
+    approval: ApprovedPilotScope,
     deadline: Instant,
     worker_pid: Option<u32>,
 }
@@ -725,12 +730,7 @@ pub struct Cockpit {
     pilot_lease_mins: u64,
     pilot_symbols_csv: String,
     pilot_strategy_id_input: String,
-    pilot_approved_scope: Option<(
-        String,
-        String,
-        String,
-        crate::live_gate::MonitoredPilotLimits,
-    )>,
+    pilot_approved_scope: Option<ApprovedPilotScope>,
     pilot_close_confirm_input: String,
 
     treasury: crate::treasury_ui::TreasuryWorkspace,
@@ -1885,16 +1885,26 @@ impl Cockpit {
         ));
     }
 
-    fn research_wallet_scope(&self) -> Option<ResearchWalletScope> {
+    fn verified_wallet_scope(&self) -> Option<VerifiedWalletScope> {
         if !self.treasury.is_wallet_configured() || !self.treasury.is_venue_verified() {
             return None;
         }
         let profile = self.treasury.profile()?;
-        Some(ResearchWalletScope {
+        Some(VerifiedWalletScope {
             wallet: profile.dedicated_wallet_address.clone(),
             signer: profile.derived_signer_address.clone(),
             available_capital: self.treasury.discovered_available_capital_usd()?,
         })
+    }
+
+    fn wallet_scope_is_current(&self, scope: &VerifiedWalletScope) -> bool {
+        self.treasury.is_wallet_configured()
+            && self.treasury.is_venue_verified()
+            && self.treasury.profile().is_some_and(|profile| {
+                profile.dedicated_wallet_address == scope.wallet
+                    && profile.derived_signer_address == scope.signer
+            })
+            && self.treasury.discovered_available_capital_usd() == Some(scope.available_capital)
     }
 
     fn start_autonomous_research(&mut self, ctx: &egui::Context, reuse_saved: bool, shadow: bool) {
@@ -1915,7 +1925,7 @@ impl Cockpit {
             );
             return;
         }
-        let wallet_scope = self.research_wallet_scope();
+        let wallet_scope = self.verified_wallet_scope();
         if self.treasury.is_wallet_configured() && wallet_scope.is_none() {
             self.engine_ipc_notice =
                 Some("Verify wallet collateral before starting wallet-scoped research.".into());
@@ -2210,7 +2220,7 @@ impl Cockpit {
             if let Some(res) = res {
                 let current_wallet_scope = job.wallet_scope.is_some()
                     == self.treasury.is_wallet_configured()
-                    && job.wallet_scope == self.research_wallet_scope();
+                    && job.wallet_scope == self.verified_wallet_scope();
                 self.auto_research_rx = None;
                 match res {
                     _ if !current_scope => {}
@@ -2510,14 +2520,19 @@ impl Cockpit {
                         if sup_ready && !recovery_pending && !self.treasury.verifying() {
                             if let Some(PendingActivation {
                                 network: net,
-                                limits,
-                                consent,
-                                expected_strategy,
-                                expected_risk,
+                                approval:
+                                    ApprovedPilotScope {
+                                        limits,
+                                        consent,
+                                        expected_strategy,
+                                        expected_risk,
+                                        wallet,
+                                    },
                                 ..
                             }) = self.pending_auto_activate.take()
                             {
                                 if activation_hold.is_none()
+                                    && self.wallet_scope_is_current(&wallet)
                                     && net == self.selected_network
                                     && self.treasury_ready_for_activation()
                                     && self
@@ -3065,12 +3080,14 @@ impl Cockpit {
                         ui.label(format!("Strategy for this session: {}", limits.qualified_strategy_id));
                         ui.label(&consent);
                         if ui.button("Approve these session boundaries").clicked() {
-                            self.pilot_approved_scope = Some((
+                            let Some(wallet) = self.verified_wallet_scope() else { return; };
+                            self.pilot_approved_scope = Some(ApprovedPilotScope {
                                 consent,
-                                cfg_sha.clone(),
-                                risk.clone(),
-                                limits.clone(),
-                            ));
+                                expected_strategy: cfg_sha.clone(),
+                                expected_risk: risk.clone(),
+                                limits: limits.clone(),
+                                wallet,
+                            });
                         }
                     });
                 }
@@ -3180,7 +3197,11 @@ impl Cockpit {
                         };
                         let consent_ok = reviewed_risk.as_ref().is_some_and(|risk| {
                             self.pilot_approved_scope.as_ref().is_some_and(|scope|
-                                scope.0 == req_consent && scope.1 == cfg_sha && scope.2 == *risk && scope.3 == *lim)
+                                scope.consent == req_consent
+                                    && scope.expected_strategy == cfg_sha
+                                    && scope.expected_risk == *risk
+                                    && scope.limits == *lim
+                                    && self.wallet_scope_is_current(&scope.wallet))
                         });
                         let net_gate_ok = self.selected_network.is_testnet() || trusted.all_satisfied;
                         let already_active = self
@@ -3264,20 +3285,20 @@ impl Cockpit {
                             self.next_paper_preparation_cycle = Some(Instant::now());
                         }
                     } else if let Ok(lim) = built_limits.clone() {
-                        let Some((consent, approved_config, approved_risk, _)) = self.pilot_approved_scope.take() else { return; };
+                        let Some(approval) = self.pilot_approved_scope.take() else { return; };
                         let sup_ready = self
                             .engine_ipc_state
                             .as_ref()
                             .is_some_and(|s| s.supervisor_pid.is_some() && s.supervisor_alive);
                         if sup_ready {
-                            self.send_activation_command(self.selected_network, lim, consent, approved_config, approved_risk);
+                            self.send_activation_command(
+                                self.selected_network, lim, approval.consent,
+                                approval.expected_strategy, approval.expected_risk,
+                            );
                         } else {
                             self.pending_auto_activate = Some(PendingActivation {
                                 network: self.selected_network,
-                                limits: lim,
-                                consent,
-                                expected_strategy: approved_config,
-                                expected_risk: approved_risk,
+                                approval,
                                 deadline: Instant::now() + Duration::from_secs(90),
                                 worker_pid: None,
                             });

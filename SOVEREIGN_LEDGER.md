@@ -1270,3 +1270,10 @@ holds until the existing startup deadline. It discards the request for
 an emergency or breaker hold, an already-active worker, an observation-only
 worker or a replaced worker. The approved network, limits, strategy and
 risk digests are still checked before dispatch.
+
+### Activation approval binds the verified wallet and collateral
+
+The cockpit records the verified wallet, signer and available collateral
+alongside the agreed limits and strategy and risk digests. A review made
+before an account change cannot start a session on an already connected
+worker or after queued startup. The cockpit requests a fresh review.
