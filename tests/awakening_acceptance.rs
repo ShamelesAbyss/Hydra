@@ -573,6 +573,11 @@ async fn populate_full_trust_store(
     .await
     .unwrap();
     assert!(rep.scenario_passed);
+    assert!(
+        rep.verified_net_settlement_usdc.is_some(),
+        "{:?}",
+        rep.settlement_hold_reason
+    );
 }
 
 #[tokio::test]

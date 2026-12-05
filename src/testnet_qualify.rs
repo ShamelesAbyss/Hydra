@@ -60,6 +60,10 @@ pub struct TestnetQualifyReport {
     #[serde(default)]
     pub zero_residual_orders: bool,
     pub zero_residual_exposure: bool,
+    #[serde(default)]
+    pub verified_net_settlement_usdc: Option<Decimal>,
+    #[serde(default)]
+    pub settlement_hold_reason: Option<String>,
     pub scenario_passed: bool,
     pub failure_reason: Option<String>,
 }
@@ -103,11 +107,11 @@ pub(crate) fn size_proof_entry(
         .context("No precision-valid entry fits the Testnet proof budget including estimated fees")
 }
 
-fn confirmed_fill_quantity(
-    fills: &[crate::ledger::ExchangeFill],
-    intent: &OrderIntent,
+fn matching_proof_fills<'a>(
+    fills: &'a [crate::ledger::ExchangeFill],
+    intent: &'a OrderIntent,
     receipt: &crate::core::OrderResult,
-) -> Decimal {
+) -> impl Iterator<Item = &'a crate::ledger::ExchangeFill> {
     let order_id = receipt
         .venue_order_id
         .as_deref()
@@ -117,22 +121,77 @@ fn confirmed_fill_quantity(
     } else {
         crate::ledger::FillSide::Sell
     };
+    fills.iter().filter(move |fill| {
+        fill.symbol.eq_ignore_ascii_case(&intent.symbol)
+            && fill.side == expected_side
+            && fill.timestamp_ms >= intent.created_at.timestamp_millis().saturating_sub(10_000)
+            && fill.quantity > Decimal::ZERO
+            && order_id.map_or_else(
+                || fill.client_order_id.as_deref() == Some(intent.id.as_str()),
+                |id| fill.order_id == id,
+            )
+    })
+}
+
+fn confirmed_fill_quantity(
+    fills: &[crate::ledger::ExchangeFill],
+    intent: &OrderIntent,
+    receipt: &crate::core::OrderResult,
+) -> Decimal {
     let mut seen = BTreeSet::new();
-    fills
-        .iter()
-        .filter(|fill| {
-            fill.symbol.eq_ignore_ascii_case(&intent.symbol)
-                && fill.side == expected_side
-                && fill.timestamp_ms >= intent.created_at.timestamp_millis().saturating_sub(10_000)
-                && fill.quantity > Decimal::ZERO
-                && order_id.map_or_else(
-                    || fill.client_order_id.as_deref() == Some(intent.id.as_str()),
-                    |id| fill.order_id == id,
-                )
-                && seen.insert(fill.fill_id.as_str())
-        })
+    matching_proof_fills(fills, intent, receipt)
+        .filter(|fill| seen.insert(fill.fill_id.as_str()))
         .map(|fill| fill.quantity)
         .sum()
+}
+
+async fn settle_proof_fills<'a>(
+    venue: &dyn VenueAdapter,
+    symbol: &str,
+    fills: impl Iterator<Item = &'a crate::ledger::ExchangeFill>,
+    expected_qty: Decimal,
+) -> Result<Decimal> {
+    let mut settlement = crate::settlement::SettlementEngine::new();
+    let mut first_ms = i64::MAX;
+    let mut last_ms = 0;
+    for fill in fills {
+        settlement.ingest_fill(fill.clone(), Some("testnet_qualify"))?;
+        first_ms = first_ms.min(fill.timestamp_ms);
+        last_ms = last_ms.max(fill.timestamp_ms);
+    }
+    ensure!(first_ms <= last_ms, "no proof fills to settle");
+    let coverage_end = last_ms.saturating_add(1);
+    let funding = venue.fetch_account_funding(first_ms, coverage_end).await?;
+    for payment in funding.iter().filter(|payment| {
+        payment.symbol.eq_ignore_ascii_case(symbol)
+            && (first_ms..=last_ms).contains(&payment.timestamp_ms)
+    }) {
+        settlement.ingest_funding(payment.clone())?;
+    }
+    settlement.record_funding_coverage(crate::settlement::FundingCoverageWindow {
+        symbol: symbol.to_owned(),
+        start_ms: first_ms,
+        end_ms: coverage_end,
+        complete: true,
+    })?;
+    let trades = settlement.settle_all()?;
+    let mut verified_qty = Decimal::ZERO;
+    let mut verified_net = Decimal::ZERO;
+    for trade in trades {
+        if trade.status == crate::settlement::SettlementStatus::VerifiedSettled {
+            if let Some(net) = trade.verified_net_pnl_usdc {
+                verified_qty += trade.qty;
+                verified_net += net;
+            }
+        } else {
+            anyhow::bail!("proof settlement held: {:?}", trade.holds);
+        }
+    }
+    ensure!(
+        verified_qty == expected_qty,
+        "verified settlement quantity {verified_qty} differs from proof quantity {expected_qty}"
+    );
+    Ok(verified_net)
 }
 
 #[cfg(test)]
@@ -271,7 +330,6 @@ pub async fn run_testnet_scenario(
         max_snapshot_age_ms: 30_000,
     };
     let aegis = Aegis::new(storage.clone(), &params.account, limits)?;
-    let _settlement = SettlementStore::open(storage.clone(), &params.account)?;
     let mut exec = ExecutionEngine::new(storage.clone(), true).with_authority(aegis, 100.0)?;
     let mut portfolio = PortfolioManager::new(storage.clone());
 
@@ -310,6 +368,8 @@ pub async fn run_testnet_scenario(
         stop_cancel_verified: false,
         zero_residual_orders: false,
         zero_residual_exposure: false,
+        verified_net_settlement_usdc: None,
+        settlement_hold_reason: None,
         scenario_passed: false,
         failure_reason: None,
     };
@@ -510,6 +570,12 @@ pub async fn run_testnet_scenario(
             report.entry_fill_verified && report.close_verified,
             "Testnet fills confirmed {entry_qty} entry and {close_qty} close against {filled_dec} expected"
         );
+        let proof_fills = matching_proof_fills(&fills, &buy_intent, &buy_res)
+            .chain(matching_proof_fills(&fills, &close_intent, &close_res));
+        match settle_proof_fills(venue.as_ref(), &params.symbol, proof_fills, filled_dec).await {
+            Ok(net) => report.verified_net_settlement_usdc = Some(net),
+            Err(error) => report.settlement_hold_reason = Some(crate::telemetry::redact_diagnostic(&format!("{error:#}"))),
+        }
         Ok(())
     })
     .await;

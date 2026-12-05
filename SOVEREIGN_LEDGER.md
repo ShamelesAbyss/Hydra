@@ -1277,3 +1277,13 @@ The cockpit records the verified wallet, signer and available collateral
 alongside the agreed limits and strategy and risk digests. A review made
 before an account change cannot start a session on an already connected
 worker or after queued startup. The cockpit requests a fresh review.
+
+### Testnet proof reports settlement independently of functional success
+
+After fill and cleanup verification, the proof submits its matched
+fills and scoped venue funding history to the shared settlement engine.
+The artifact and cockpit report verified net USDC only when the full
+proof quantity settles. Missing fees, funding coverage or an unverified
+PnL convention leave a separate settlement hold. The existing functional
+proof gate retains its fill, protection and cleanup meaning. v3.0.0 still
+requires exchange-backed financial settlement evidence.

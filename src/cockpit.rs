@@ -2138,13 +2138,17 @@ impl Cockpit {
                         Some(&handle),
                     )?;
                     Ok(format!(
-                        "Testnet proof passed={} ({}, equity=${:.2}, stop verified={}, position flat={}, no resting orders={})",
+                        "Testnet proof passed={} ({}, equity=${:.2}, stop verified={}, position flat={}, no resting orders={}, settlement={})",
                         rep.scenario_passed,
                         rep.symbol,
                         rep.equity_usd,
                         rep.stop_readback_verified,
                         rep.zero_residual_exposure,
-                        rep.zero_residual_orders
+                        rep.zero_residual_orders,
+                        rep.verified_net_settlement_usdc
+                            .map(|net| format!("verified net {net} USDC"))
+                            .or(rep.settlement_hold_reason)
+                            .unwrap_or_else(|| "unverified".into())
                     ))
                 })()
                 .map_err(|e| {
