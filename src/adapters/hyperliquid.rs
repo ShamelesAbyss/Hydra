@@ -1372,42 +1372,10 @@ impl VenueAdapter for HyperliquidAdapter {
         let orders: Vec<OpenOrderWire> = self
             .info(json!({"type":"frontendOpenOrders","user":account,"dex":""}))
             .await?;
-        let mut out = Vec::new();
-        for o in orders {
-            if !o.reduce_only {
-                continue;
-            }
-            let Some(trig_str) = o.trigger_px else {
-                continue;
-            };
-            let Ok(trig) = trig_str.parse::<rust_decimal::Decimal>() else {
-                continue;
-            };
-            let Ok(qty) = o.sz.parse::<rust_decimal::Decimal>() else {
-                continue;
-            };
-            let protective_side = if o.side.eq_ignore_ascii_case("B") {
-                crate::core::Side::Long
-            } else {
-                crate::core::Side::Short
-            };
-            let position_side = match protective_side {
-                crate::core::Side::Long => crate::core::Side::Short,
-                crate::core::Side::Short => crate::core::Side::Long,
-            };
-            out.push(crate::protective_orders::ProtectiveOrderSpec {
-                symbol: o.coin,
-                owner_strategy: "exchange-native".into(),
-                position_side,
-                protective_side,
-                qty,
-                trigger_price: trig,
-                reduce_only: true,
-                cloid: o.cloid.unwrap_or_else(|| format!("oid-{}", o.oid)),
-                exchange_oid: Some(o.oid),
-            });
-        }
-        Ok(out)
+        Ok(orders
+            .into_iter()
+            .filter_map(OpenOrderWire::into_protective_stop)
+            .collect())
     }
 
     async fn normalize_protective_trigger(
@@ -1549,7 +1517,48 @@ struct OpenOrderWire {
     #[serde(default, deserialize_with = "flex_string_opt::deserialize")]
     trigger_px: Option<String>,
     #[serde(default)]
+    is_trigger: bool,
+    #[serde(default)]
+    order_type: Option<String>,
+    #[serde(default)]
     timestamp: Option<i64>,
+}
+
+impl OpenOrderWire {
+    fn into_protective_stop(self) -> Option<crate::protective_orders::ProtectiveOrderSpec> {
+        use crate::core::Side;
+        use rust_decimal::Decimal;
+        if !self.reduce_only
+            || !self.is_trigger
+            || !matches!(
+                self.order_type.as_deref(),
+                Some("Stop Market" | "Stop Limit")
+            )
+        {
+            return None;
+        }
+        let trigger_price = self.trigger_px?.parse::<Decimal>().ok()?;
+        let qty = self.sz.parse::<Decimal>().ok()?;
+        if trigger_price <= Decimal::ZERO || qty <= Decimal::ZERO {
+            return None;
+        }
+        let (position_side, protective_side) = match self.side.as_str() {
+            "B" => (Side::Short, Side::Long),
+            "A" => (Side::Long, Side::Short),
+            _ => return None,
+        };
+        Some(crate::protective_orders::ProtectiveOrderSpec {
+            symbol: self.coin,
+            owner_strategy: "exchange-native".into(),
+            position_side,
+            protective_side,
+            qty,
+            trigger_price,
+            reduce_only: true,
+            cloid: self.cloid.unwrap_or_else(|| format!("oid-{}", self.oid)),
+            exchange_oid: Some(self.oid),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -1718,6 +1727,35 @@ mod tests {
         let rejected = parse_order_response(response(json!([{"error":"rejected"}])), "id").unwrap();
         assert!(!rejected.accepted);
         assert_eq!(rejected.filled_size, 0.0);
+    }
+
+    #[test]
+    fn protective_readback_requires_a_native_reduce_only_stop_loss() {
+        for (order_type, is_trigger, side, trigger, accepted) in [
+            ("Stop Market", true, "A", "99", true),
+            ("Stop Limit", true, "B", "105", true),
+            ("Take Market", true, "A", "105", false),
+            ("Limit", false, "A", "0.0", false),
+            ("Stop Market", true, "A", "0", false),
+            ("Stop Limit", true, "unknown", "105", false),
+        ] {
+            let order: OpenOrderWire = serde_json::from_value(json!({
+                "coin": "ETH",
+                "oid": 42,
+                "side": side,
+                "sz": "1",
+                "reduceOnly": true,
+                "isTrigger": is_trigger,
+                "orderType": order_type,
+                "triggerPx": trigger,
+            }))
+            .unwrap();
+            assert_eq!(
+                order.into_protective_stop().is_some(),
+                accepted,
+                "{order_type} {side} {trigger}"
+            );
+        }
     }
 
     #[test]

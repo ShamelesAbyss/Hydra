@@ -1250,3 +1250,15 @@ from a partial snapshot. A required read failure after a mutation now
 marks protection unverified in the engine report and authenticated state,
 as well as holding new entries. Controlled acceptance covers failed
 read-back after an orphan stop is removed from a flat position.
+
+### Hyperliquid protection requires a classified stop-loss order
+
+The adapter now recognizes reduce-only Stop Market and Stop Limit
+orders as protection only when the venue marks them as active triggers
+and supplies a usable side, quantity and trigger price. Take-profit
+and ordinary reduce-only orders stay outside stop-loss recovery and
+cleanup. Wire-format cases cover accepted stops and rejected order types.
+
+[Hyperliquid frontend open orders](https://hyperliquid.gitbook.io/Hyperliquid-docs/for-developers/api/info-endpoint)
+and [order types](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/order-types)
+define the fields used in this classification.
