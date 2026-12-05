@@ -496,6 +496,8 @@ fn worker_activation_hold(
         Some("The worker has an emergency or risk hold.")
     } else if state.account_masked.is_empty() {
         Some("This is an observation-only worker. Shut it down before arming a session.")
+    } else if state.pilot_active {
+        Some("A supervised session is already active on this worker.")
     } else if state.engine_ticks == 0 {
         Some("Waiting for the worker's first recovery tick.")
     } else if !crate::engine_worker::activation_tick_is_fresh(state.last_tick_ms, now_ms) {
@@ -507,6 +509,14 @@ fn worker_activation_hold(
     } else {
         None
     }
+}
+
+fn startup_hold_can_clear(state: &crate::engine_ipc::EngineControlResponse) -> bool {
+    state.ok
+        && !state.emergency_suspended
+        && !state.breaker_latched
+        && !state.pilot_active
+        && !state.account_masked.is_empty()
 }
 
 #[cfg(test)]
@@ -532,6 +542,13 @@ fn cockpit_waits_for_worker_recovery_and_protection() {
         worker_activation_hold(&state, 1_000),
         Some("The worker has not verified protective stops.")
     );
+    assert!(startup_hold_can_clear(&state));
+    state.breaker_latched = true;
+    assert!(!startup_hold_can_clear(&state));
+    state.breaker_latched = false;
+    state.pilot_active = true;
+    assert!(!startup_hold_can_clear(&state));
+    state.pilot_active = false;
     state.protective_stops_verified = true;
     assert_eq!(worker_activation_hold(&state, 1_000), None);
     assert!(worker_activation_hold(&state, 31_001).is_some());
@@ -2485,14 +2502,12 @@ impl Cockpit {
                         }
                         let activation_hold =
                             worker_activation_hold(&resp, chrono::Utc::now().timestamp_millis());
-                        let first_tick_pending = resp.engine_ticks == 0
-                            && resp.ok
-                            && !resp.emergency_suspended
-                            && !resp.account_masked.is_empty();
+                        let recovery_pending =
+                            activation_hold.is_some() && startup_hold_can_clear(&resp);
                         let deployed_strategy = resp.deployed_strategy_config_sha3.clone();
                         let deployed_risk = resp.deployed_risk_policy_sha3.clone();
                         self.engine_ipc_state = Some(resp);
-                        if sup_ready && !first_tick_pending && !self.treasury.verifying() {
+                        if sup_ready && !recovery_pending && !self.treasury.verifying() {
                             if let Some(PendingActivation {
                                 network: net,
                                 limits,

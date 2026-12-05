@@ -1262,3 +1262,11 @@ cleanup. Wire-format cases cover accepted stops and rejected order types.
 [Hyperliquid frontend open orders](https://hyperliquid.gitbook.io/Hyperliquid-docs/for-developers/api/info-endpoint)
 and [order types](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/order-types)
 define the fields used in this classification.
+
+### Reviewed activation waits for startup recovery
+
+Awaken keeps reviewed consent through transient recovery and protection
+holds until the existing startup deadline. It discards the request for
+an emergency or breaker hold, an already-active worker, an observation-only
+worker or a replaced worker. The approved network, limits, strategy and
+risk digests are still checked before dispatch.
