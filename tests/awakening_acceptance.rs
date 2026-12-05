@@ -76,6 +76,7 @@ struct ControlledState {
     fail_stop_cancel: bool,
     hide_replacement_stop: bool,
     stop_reads_until_failure: Option<usize>,
+    hide_first_close_read: bool,
     force_residual_pos: bool,
     resting_order_after_close: Option<ExchangeOrderSnapshot>,
 }
@@ -315,7 +316,18 @@ impl VenueAdapter for ControlledVenue {
         _start_ms: i64,
         _end_ms: i64,
     ) -> anyhow::Result<Vec<ExchangeFill>> {
-        Ok(self.st.lock().unwrap().fills.clone())
+        let mut state = self.st.lock().unwrap();
+        if state.hide_first_close_read && state.fills.iter().any(|fill| fill.side == FillSide::Sell)
+        {
+            state.hide_first_close_read = false;
+            return Ok(state
+                .fills
+                .iter()
+                .filter(|fill| fill.side != FillSide::Sell)
+                .cloned()
+                .collect());
+        }
+        Ok(state.fills.clone())
     }
     async fn fetch_account_funding(
         &self,
@@ -550,10 +562,11 @@ async fn populate_full_trust_store(
         withdrawable_usd: Some(1_000.0),
         next_oid: 500,
         next_tid: 500,
+        hide_first_close_read: true,
         ..Default::default()
     }));
     let tn_venue: Arc<dyn VenueAdapter> = Arc::new(ControlledVenue {
-        st: tn_state,
+        st: tn_state.clone(),
         account: TEST_ACCOUNT.into(),
         signer: TEST_SIGNER.into(),
     });
@@ -573,6 +586,8 @@ async fn populate_full_trust_store(
     .await
     .unwrap();
     assert!(rep.scenario_passed);
+    assert_eq!(tn_state.lock().unwrap().fills.len(), 2);
+    assert!(!tn_state.lock().unwrap().hide_first_close_read);
     assert!(
         rep.verified_net_settlement_usdc.is_some(),
         "{:?}",

@@ -1321,3 +1321,11 @@ The Mainnet preparation screen keeps its existing Testnet proof shortcut
 available until an authenticated proof includes full verified settlement.
 Expired evidence clears the displayed settlement amount. The functional
 qualification and owner approval gates remain in place.
+
+### Testnet qualification retries delayed evidence without trading again
+
+After the position and orders are cleared, qualification re-reads lagging
+fill evidence within a bounded retry window. It retries a failed funding
+read once. Retries never resubmit entry, protection or closure. The
+controlled case hides the first close read and verifies that the proof
+settles with exactly the original two fills.

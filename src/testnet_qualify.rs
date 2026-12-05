@@ -163,7 +163,16 @@ async fn settle_proof_fills<'a>(
     }
     ensure!(first_ms <= last_ms, "no proof fills to settle");
     let coverage_end = last_ms.saturating_add(1);
-    let funding = venue.fetch_account_funding(first_ms, coverage_end).await?;
+    let funding = match venue.fetch_account_funding(first_ms, coverage_end).await {
+        Ok(funding) => funding,
+        Err(_) => {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            venue
+                .fetch_account_funding(first_ms, coverage_end)
+                .await
+                .context("read proof funding after retry")?
+        }
+    };
     for payment in funding.iter().filter(|payment| {
         payment.symbol.eq_ignore_ascii_case(symbol)
             && (first_ms..=last_ms).contains(&payment.timestamp_ms)
@@ -557,22 +566,36 @@ pub async fn run_testnet_scenario(
         report.zero_residual_exposure = true;
         // Check fill evidence after cleanup so a delayed fill read-back cannot
         // prevent the position and protective orders from being reconciled.
-        let fills = venue
-            .fetch_account_fills(
-                started_ms.saturating_sub(10_000),
-                Utc::now().timestamp_millis().saturating_add(10_000),
-            )
-            .await?;
-        let entry_qty = confirmed_fill_quantity(&fills, &buy_intent, &buy_res);
-        let close_qty = confirmed_fill_quantity(&fills, &close_intent, &close_res);
-        report.observed_entry_qty = Some(entry_qty);
-        report.observed_close_qty = Some(close_qty);
-        report.entry_fill_verified = entry_qty == filled_dec;
-        report.close_verified = close_qty == filled_dec;
-        ensure!(
-            report.entry_fill_verified && report.close_verified,
-            "Testnet fills confirmed {entry_qty} entry and {close_qty} close against {filled_dec} expected"
-        );
+        let mut attempts = 0;
+        let fills = loop {
+            attempts += 1;
+            let snapshot = venue
+                .fetch_account_fills(
+                    started_ms.saturating_sub(10_000),
+                    Utc::now().timestamp_millis().saturating_add(10_000),
+                )
+                .await;
+            match snapshot {
+                Ok(fills) => {
+                    let entry_qty = confirmed_fill_quantity(&fills, &buy_intent, &buy_res);
+                    let close_qty = confirmed_fill_quantity(&fills, &close_intent, &close_res);
+                    report.observed_entry_qty = Some(entry_qty);
+                    report.observed_close_qty = Some(close_qty);
+                    report.entry_fill_verified = entry_qty == filled_dec;
+                    report.close_verified = close_qty == filled_dec;
+                    if report.entry_fill_verified && report.close_verified {
+                        break fills;
+                    }
+                    ensure!(
+                        attempts < 3,
+                        "Testnet fills confirmed {entry_qty} entry and {close_qty} close against {filled_dec} expected"
+                    );
+                }
+                Err(error) if attempts == 3 => return Err(error.context("read proof fills after retries")),
+                Err(_) => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        };
         let proof_fills = matching_proof_fills(&fills, &buy_intent, &buy_res)
             .chain(matching_proof_fills(&fills, &close_intent, &close_res));
         match settle_proof_fills(venue.as_ref(), &params.symbol, proof_fills, filled_dec).await {
