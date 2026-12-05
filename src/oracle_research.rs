@@ -81,6 +81,10 @@ impl MultiMarketDataset {
             }
         }
         for (sym, spec) in &self.specs {
+            ensure!(
+                spec.min_notional_usd.is_finite() && spec.min_notional_usd > 0.0,
+                "invalid minimum order notional for {sym}"
+            );
             hasher.update(sym.as_bytes());
             hasher.update(spec.max_leverage.to_le_bytes());
             hasher.update(spec.maintenance_margin_rate.to_le_bytes());
@@ -361,7 +365,13 @@ pub fn simulate_portfolio_with_bar_returns(
             let bar_liq_usd = (bar.volume * bar.open).max(1.0);
             let max_fill_usd = bar_liq_usd * exec.max_bar_participation;
             let fill_usd = ord.requested_notional.min(max_fill_usd);
-            if fill_usd < 10.0 || fill_usd > cash * exec.max_total_exposure_ratio {
+            let minimum_notional = dataset
+                .specs
+                .get(&ord.symbol)
+                .map_or(10.0, |spec| spec.min_notional_usd);
+            let fee = fill_usd * (exec.taker_fee_bps / 10_000.0);
+            if fill_usd < minimum_notional || fill_usd + fee > cash * exec.max_total_exposure_ratio
+            {
                 continue;
             }
             if fill_usd + 1e-6 < ord.requested_notional {
@@ -375,7 +385,6 @@ pub fn simulate_portfolio_with_bar_returns(
             };
             let fill_px = bar.open * slip_mult;
             let qty = fill_usd / fill_px;
-            let fee = fill_usd * (exec.taker_fee_bps / 10_000.0);
             total_slippage += (fill_px - bar.open).abs() * qty;
             total_fees += fee;
             total_turnover += fill_usd;
@@ -946,6 +955,21 @@ mod tests {
         assert!(rep.metrics.total_fees_usd > 0.0);
         assert!(rep.metrics.total_slippage_usd > 0.0);
         assert!(rep.metrics.trades_count >= 1);
+
+        let mut restricted = ds;
+        for symbol in restricted.bars_by_symbol.keys() {
+            restricted.specs.insert(
+                symbol.clone(),
+                InstrumentSpec {
+                    symbol: symbol.clone(),
+                    max_leverage: 1.0,
+                    maintenance_margin_rate: 0.05,
+                    min_notional_usd: 20_000.0,
+                },
+            );
+        }
+        let blocked = simulate_portfolio(&restricted, &fcfg, &exec).unwrap();
+        assert_eq!(blocked.metrics.trades_count, 0);
     }
 
     #[test]

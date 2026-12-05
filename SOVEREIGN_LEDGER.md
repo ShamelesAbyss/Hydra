@@ -1171,3 +1171,17 @@ The 9 FPS regression exercises the early fallback and checks that
 the same sample does not trigger it at an intentional 15 Hz target.
 The cause of the reported slowdown in the owner’s Windows session
 and sustained native performance after the change remain unverified.
+
+### Ascendant Leviathan wallet-to-execution priority
+
+The approximately $20 wallet is a representative test case. Operational
+acceptance still requires the Windows activation walkthrough and an
+authorized, exchange-backed Testnet lifecycle with position, protection,
+closure and settlement read-back. No credentials or exchange mutations
+were used in this development check.
+
+ORACLE now applies each instrument’s recorded minimum in historical
+replay and checks the simulated entry cost including fees. Older
+datasets without an instrument specification retain the $10 model
+default. The regression raises both markets’ minimums above starting
+equity and requires the otherwise trading replay to produce no trades.
