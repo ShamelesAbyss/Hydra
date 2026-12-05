@@ -1147,3 +1147,12 @@ The standalone SHA-256 is
 All four public packages matched the release manifest. The published
 standalone started cleanly on Windows with a new dormant profile.
 TEST_RESULTS.md records the native startup sample and its limits.
+
+### Awaken preparation uses the resource-aware scheduler
+
+Awaken queues its first historical research and public-paper checks in
+the same scheduler as recurring preparation. The first jobs now wait
+when host load calls for a research pause. Public historical preparation
+can still run before a Mainnet wallet is set up. Configured wallets
+wait for discovery, and public-paper preparation rechecks evidence
+before starting a new run.

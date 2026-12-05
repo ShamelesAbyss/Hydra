@@ -367,8 +367,9 @@ struct EngineIpcTaskResp {
 }
 
 #[derive(Clone, Copy)]
-enum ResearchAfterDiscovery {
+enum PreparationResearch {
     InitialPreparation,
+    InitialPublicPreparation,
     RecurringPreparation,
 }
 
@@ -379,14 +380,16 @@ enum ResearchDiscoveryStatus {
     Ready { reuse_saved: bool },
 }
 
-impl ResearchAfterDiscovery {
+impl PreparationResearch {
     fn status(
         self,
         verifying: bool,
         verification_failed: bool,
         venue_verified: bool,
     ) -> ResearchDiscoveryStatus {
-        if verifying {
+        if matches!(self, Self::InitialPublicPreparation) {
+            ResearchDiscoveryStatus::Ready { reuse_saved: true }
+        } else if verifying {
             ResearchDiscoveryStatus::Waiting
         } else if verification_failed {
             ResearchDiscoveryStatus::RefreshFailed
@@ -402,7 +405,7 @@ impl ResearchAfterDiscovery {
 
 #[test]
 fn preparation_research_waits_for_successful_market_discovery() {
-    use ResearchAfterDiscovery::{InitialPreparation, RecurringPreparation};
+    use PreparationResearch::{InitialPreparation, InitialPublicPreparation, RecurringPreparation};
     use ResearchDiscoveryStatus::{Ready, RefreshFailed, Waiting};
 
     for preparation in [InitialPreparation, RecurringPreparation] {
@@ -411,6 +414,10 @@ fn preparation_research_waits_for_successful_market_discovery() {
         assert_eq!(preparation.status(true, false, true), Waiting);
         assert_eq!(preparation.status(false, true, false), RefreshFailed);
     }
+    assert_eq!(
+        InitialPublicPreparation.status(false, false, false),
+        Ready { reuse_saved: true }
+    );
     assert_eq!(
         InitialPreparation.status(false, false, true),
         Ready { reuse_saved: true }
@@ -670,7 +677,7 @@ pub struct Cockpit {
     stop_workers: Arc<AtomicBool>,
     auto_research_rx: Option<ResearchJob>,
     next_preparation_cycle: Option<Instant>,
-    research_waiting_for_discovery: Option<ResearchAfterDiscovery>,
+    pending_preparation_research: Option<PreparationResearch>,
     next_paper_preparation_cycle: Option<Instant>,
     last_research_outcome: Option<crate::autonomy::AutonomousResearchOutcome>,
     auto_testnet_proof_rx: Option<Receiver<Result<String, String>>>,
@@ -959,7 +966,7 @@ impl Cockpit {
             stop_workers,
             auto_research_rx: None,
             next_preparation_cycle: None,
-            research_waiting_for_discovery: None,
+            pending_preparation_research: None,
             next_paper_preparation_cycle: None,
             last_research_outcome: None,
             auto_testnet_proof_rx: None,
@@ -1749,7 +1756,7 @@ impl Cockpit {
         self.engine_ipc_poll_in_flight = false;
         self.pending_auto_activate = None;
         self.next_preparation_cycle = None;
-        self.research_waiting_for_discovery = None;
+        self.pending_preparation_research = None;
         self.next_paper_preparation_cycle = None;
         self.pilot_approved_scope = None;
         self.boundaries_proposed_for_wallet = None;
@@ -2328,7 +2335,7 @@ impl Cockpit {
     fn poll_preparation_schedule(&mut self, now: Instant, ctx: &egui::Context) {
         if self.treasury.is_suspended() {
             self.next_preparation_cycle = None;
-            self.research_waiting_for_discovery = None;
+            self.pending_preparation_research = None;
             self.next_paper_preparation_cycle = None;
             return;
         }
@@ -2370,16 +2377,15 @@ impl Cockpit {
             return;
         }
         let scope_in_use = self.strategy_scope_in_use();
-        if self.research_waiting_for_discovery.is_none()
+        if self.pending_preparation_research.is_none()
             && !scope_in_use
             && self.treasury.is_wallet_configured()
         {
-            self.research_waiting_for_discovery =
-                Some(ResearchAfterDiscovery::RecurringPreparation);
+            self.pending_preparation_research = Some(PreparationResearch::RecurringPreparation);
             self.treasury.trigger_active_wallet_discovery(ctx);
             return;
         }
-        let discovery_status = self.research_waiting_for_discovery.map_or(
+        let discovery_status = self.pending_preparation_research.map_or(
             ResearchDiscoveryStatus::Ready { reuse_saved: false },
             |waiting| {
                 waiting.status(
@@ -2392,7 +2398,7 @@ impl Cockpit {
         if discovery_status == ResearchDiscoveryStatus::Waiting {
             return;
         }
-        self.research_waiting_for_discovery = None;
+        self.pending_preparation_research = None;
         self.next_preparation_cycle = Some(now + PREPARATION_INTERVAL);
         let ResearchDiscoveryStatus::Ready { reuse_saved } = discovery_status else {
             return;
@@ -2915,18 +2921,27 @@ impl Cockpit {
                 }
             } else if self.auto_research_rx.is_some() {
                 ui.label("Hydra is checking strategies against historical market data.");
-            } else if self.research_waiting_for_discovery.is_some() {
-                if self.treasury.is_wallet_configured() {
-                    ui.label("Hydra is waiting for verified wallet and market data before starting research.");
-                } else {
-                    ui.label("Finish wallet setup in Treasury. Hydra will start research after verification.");
-                }
             } else if let Some(next_cycle) = self.next_preparation_cycle {
-                if self.last_resource_snap.as_ref().is_some_and(|snapshot| snapshot.throttle.pause_background_research) {
+                let research_paused = self.last_resource_snap.as_ref()
+                    .is_some_and(|snapshot| snapshot.throttle.pause_background_research);
+                if research_paused {
                     ui.label("Research is waiting for system load to fall.");
                 } else {
-                    let wait = next_cycle.saturating_duration_since(Instant::now());
-                    ui.label(format!("Next research check in about {} min.", wait.as_secs().div_ceil(60)));
+                    match self.pending_preparation_research {
+                        Some(PreparationResearch::InitialPublicPreparation) => {
+                            ui.label("Hydra has queued historical research using public market data.");
+                        }
+                        Some(_) if self.treasury.is_wallet_configured() => {
+                            ui.label("Hydra is waiting for verified wallet and market data before starting research.");
+                        }
+                        Some(_) => {
+                            ui.label("Finish wallet setup in Treasury. Hydra will start research after verification.");
+                        }
+                        None => {
+                            let wait = next_cycle.saturating_duration_since(Instant::now());
+                            ui.label(format!("Next research check in about {} min.", wait.as_secs().div_ceil(60)));
+                        }
+                    }
                 }
             }
             if let Some(wallet) = self.treasury.verification() {
@@ -3165,8 +3180,8 @@ impl Cockpit {
                             if self.selected_network.is_testnet()
                                 && self.treasury.selected_strategy_config_path().is_none()
                             {
-                                self.research_waiting_for_discovery =
-                                    Some(ResearchAfterDiscovery::InitialPreparation);
+                                self.pending_preparation_research =
+                                    Some(PreparationResearch::InitialPreparation);
                                 self.next_preparation_cycle = Some(Instant::now());
                             }
                             self.open_workspace(Workspace::Treasury);
@@ -3174,20 +3189,17 @@ impl Cockpit {
                             self.treasury.trigger_active_wallet_discovery(ui.ctx());
                         }
                         if prepare_research {
-                            let wait_for_wallet_discovery = self.treasury.is_wallet_configured()
-                                && (!self.treasury.is_venue_verified()
-                                    || self.treasury.verifying()
-                                    || self.treasury.verification_error().is_some());
-                            if wait_for_wallet_discovery {
-                                self.research_waiting_for_discovery =
-                                    Some(ResearchAfterDiscovery::InitialPreparation);
-                                self.next_preparation_cycle = Some(Instant::now());
-                            } else {
-                                self.start_autonomous_research(ui.ctx(), true, self.strategy_scope_in_use());
-                            }
+                            self.pending_preparation_research = Some(
+                                if self.treasury.is_wallet_configured() {
+                                    PreparationResearch::InitialPreparation
+                                } else {
+                                    PreparationResearch::InitialPublicPreparation
+                                },
+                            );
+                            self.next_preparation_cycle = Some(Instant::now());
                         }
                         if prepare_paper {
-                            self.start_auto_public_paper(ui.ctx());
+                            self.next_paper_preparation_cycle = Some(Instant::now());
                         }
                     } else if let Ok(lim) = built_limits.clone() {
                         let Some((consent, approved_config, approved_risk, _)) = self.pilot_approved_scope.take() else { return; };
@@ -3263,7 +3275,7 @@ impl Cockpit {
                 {
                     let n = self.task_registry.stop_nonessential_tasks();
                     self.next_preparation_cycle = None;
-                    self.research_waiting_for_discovery = None;
+                    self.pending_preparation_research = None;
                     self.next_paper_preparation_cycle = None;
                     self.engine_ipc_notice = Some(format!(
                         "Stopped {n} non-essential background task(s); essential engine & protective stops remain untouched."
@@ -3279,7 +3291,7 @@ impl Cockpit {
                 {
                     self.pending_auto_activate = None;
                     self.next_preparation_cycle = None;
-                    self.research_waiting_for_discovery = None;
+                    self.pending_preparation_research = None;
                     self.next_paper_preparation_cycle = None;
                     self.send_engine_ipc_command(
                         crate::engine_ipc::EngineControlCommand::GracefulShutdown,
