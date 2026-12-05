@@ -1349,3 +1349,10 @@ The engine now gives the planner zero remaining entry budget when any
 open position lacks a usable mark or has invalid notional. Unknown
 exposure can no longer appear as free capacity in the candidate planner.
 The execution-time account and market evidence checks still apply.
+
+### Antigravity handoff
+
+The v2.2.10-rc.1 release notes record the implementation boundary at
+`a5ff737`, the verification performed and the remaining prerequisites
+for full v2.2.10 and v3.0.0. Follow the exact tagged workflow for
+publication and asset evidence.

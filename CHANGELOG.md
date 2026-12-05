@@ -1,3 +1,10 @@
+## 2.2.10-rc.1 — Ascendant Leviathan handoff
+
+- Bound research and activation to verified wallet capital and identity.
+- Verified protective-stop replacement before cancellation.
+- Separated Testnet functional proof from verified settlement.
+- Added faster fallback for sustained cockpit cadence loss.
+
 ## 2.2.9 — Cockpit and Supervision
 
 - Preserved visible-window animation cadence when keyboard focus moves.

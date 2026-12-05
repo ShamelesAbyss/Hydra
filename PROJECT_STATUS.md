@@ -1,5 +1,7 @@
 # HYDRA — Project Leviathan engineering handoff
 
+The v2.2.10-rc.1 handoff and remaining operational work are documented in [release notes](RELEASE_NOTES.md).
+
 Version 2.2.9 integrates the visible cockpit cadence fix, worker-bound
 activation, Testnet cleanup checks and packaged public-paper validation.
 See [release verification](TEST_RESULTS.md) for the evidence scope.

@@ -39,7 +39,7 @@ Compiled executables, portable packages, source archives, release notes and SHA-
 
 | Track | Current Status | Contents in GitHub Releases |
 | :--- | :--- | :--- |
-| **Version** | **`v2.2.9 \| COCKPIT AND SUPERVISION`** | Standalone Windows cockpit, portable Windows package, Linux headless package, and Evolution manifest |
+| **Latest stable release** | **`v2.2.9 \| COCKPIT AND SUPERVISION`** | Standalone Windows cockpit, portable Windows package, Linux headless package, and Evolution manifest |
 | **Qualification & Activation Gate** | **Testnet Autonomous / Mainnet Locked (`MODE: DORMANT`)** | Mainnet boots dormant with **`NO_QUALIFIED_STRATEGY`** pending external OOS strategy acceptance, owner Testnet proof & pilot consent; Testnet uses a separate network and scoped consent. The exchange-backed lifecycle remains unverified. |
 | **Authoritative Development Branch** | [`main`](https://github.com/ShamelesAbyss/Hydra/tree/main) | Continuous engineering directly on `main` (internal test prereleases never replace Latest) |
 
