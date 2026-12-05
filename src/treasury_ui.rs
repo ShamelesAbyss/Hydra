@@ -432,6 +432,7 @@ impl TreasuryWorkspace {
                         && status.expires_at_ms.is_none_or(|expiry| now_ms >= expiry)
                     {
                         status.satisfied = false;
+                        status.verified_net_settlement_usdc = None;
                         status.reason =
                             "The last verified record has expired or has no valid deadline.".into();
                         readiness.all_satisfied = false;

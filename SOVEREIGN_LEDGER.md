@@ -1314,3 +1314,10 @@ authenticated Testnet artifact. Existing readiness surfaces display
 either its verified net USDC or that financial settlement remains
 unverified. The distinction survives cockpit restart. Functional
 evidence eligibility is unchanged.
+
+### Testnet verification remains accessible when settlement is held
+
+The Mainnet preparation screen keeps its existing Testnet proof shortcut
+available until an authenticated proof includes full verified settlement.
+Expired evidence clears the displayed settlement amount. The functional
+qualification and owner approval gates remain in place.

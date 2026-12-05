@@ -3137,7 +3137,12 @@ impl Cockpit {
                 if let Some(note) = &self.auto_public_paper_note {
                     ui.label(note);
                 }
-                if evidence_missing(TrustedEvidenceKind::TestnetExecutionProof)
+                let testnet_proof_incomplete = !trusted.statuses.iter().any(|status| {
+                    status.kind == TrustedEvidenceKind::TestnetExecutionProof
+                        && status.satisfied
+                        && status.verified_net_settlement_usdc.is_some()
+                });
+                if testnet_proof_incomplete
                     && ui.button("Open Testnet proof controls").clicked()
                 {
                     self.switch_network(crate::treasury::TradingNetwork::Testnet);
