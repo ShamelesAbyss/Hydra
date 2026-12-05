@@ -74,6 +74,7 @@ struct ControlledState {
     cash_flows: Vec<ExternalCashFlow>,
     open_orders: Vec<ExchangeOrderSnapshot>,
     fail_stop_cancel: bool,
+    hide_replacement_stop: bool,
     force_residual_pos: bool,
     resting_order_after_close: Option<ExchangeOrderSnapshot>,
 }
@@ -340,7 +341,9 @@ impl VenueAdapter for ControlledVenue {
         g.next_oid += 1;
         let mut p = spec.clone();
         p.exchange_oid = Some(g.next_oid);
-        g.stops.push(p.clone());
+        if !g.hide_replacement_stop || g.stops.is_empty() {
+            g.stops.push(p.clone());
+        }
         Ok(p)
     }
     async fn cancel_protective_stop(
@@ -1272,7 +1275,7 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
             requested_max_notional_usd: 25.0,
             trust_fingerprint: "tn-residual-order".into(),
         },
-        tn_venue,
+        tn_venue.clone(),
         &tmp.path().join("tn_residual_order_work"),
         &fail_trust,
         None,
@@ -1286,6 +1289,35 @@ async fn adversarial_gate_boundaries_stale_marks_drawdown_and_testnet_failures()
         let state = tn_state.lock().unwrap();
         assert!(state.positions.is_empty());
         assert_eq!(state.open_orders[0].exchange_oid, 9001);
+    }
+
+    // An acknowledgement alone cannot justify canceling the original stop.
+    {
+        let mut state = tn_state.lock().unwrap();
+        state.open_orders.clear();
+        state.resting_order_after_close = None;
+        state.hide_replacement_stop = true;
+    }
+    let missing_replacement = run_testnet_scenario(
+        &TestnetScenarioParams {
+            account: TEST_ACCOUNT.into(),
+            signer: TEST_SIGNER.into(),
+            symbol: "BTC".into(),
+            requested_max_notional_usd: 25.0,
+            trust_fingerprint: "tn-missing-replacement".into(),
+        },
+        tn_venue,
+        &tmp.path().join("tn_missing_replacement_work"),
+        &fail_trust,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{missing_replacement:#}").contains("original stop retained"));
+    {
+        let state = tn_state.lock().unwrap();
+        assert_eq!(state.stops.len(), 1);
+        assert!(!state.positions.is_empty());
     }
 
     // 3. Recovery: empty `open_exchange_orders` NEVER clears unresolved `'submitted'` intent without fill/status

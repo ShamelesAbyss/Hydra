@@ -1209,3 +1209,11 @@ used at launch. At completion, the cockpit compares them with current
 verified Treasury state. It discards a result for a changed scope and
 reschedules research when automatic preparation is enabled. Public
 research cannot fill the strategy slot after a wallet is configured.
+
+### Testnet proof verifies replacement before canceling protection
+
+The proof now confirms the replacement reduce-only stop on the venue
+with the expected side and sufficient quantity before removing the
+original. The controlled transport acknowledges a replacement without
+showing it in read-back. The proof fails and leaves the original stop
+and its position in place.

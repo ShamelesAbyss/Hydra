@@ -366,20 +366,32 @@ pub async fn run_testnet_scenario(
             reduce_only: true,
         };
         let placed_2 = venue.place_protective_stop(&stop_2).await?;
+        let matches_replacement = |s: &ProtectiveOrderSpec| {
+            s.symbol.eq_ignore_ascii_case(&params.symbol)
+                && s.reduce_only
+                && s.protective_side == stop_2.protective_side
+                && s.qty >= stop_2.qty
+                && (placed_2.exchange_oid.is_some() && s.exchange_oid == placed_2.exchange_oid
+                    || s.cloid == placed_2.cloid)
+        };
+        let stops_before_cancel = venue.list_protective_stops().await?;
+        ensure!(
+            stops_before_cancel.iter().any(matches_replacement),
+            "Testnet replacement stop absent or insufficient in read-back; original stop retained"
+        );
         venue
             .cancel_protective_stop(&params.symbol, placed_1.exchange_oid, &placed_1.cloid)
             .await?;
         let stops_after_2 = venue.list_protective_stops().await?;
-        let has_2 = stops_after_2.iter().any(|s| {
+        let still_1 = stops_after_2.iter().any(|s| {
             s.symbol.eq_ignore_ascii_case(&params.symbol)
-                && s.reduce_only
-                && (placed_2.exchange_oid.is_some() && s.exchange_oid == placed_2.exchange_oid
-                    || s.cloid == placed_2.cloid)
+                && (placed_1.exchange_oid.is_some() && s.exchange_oid == placed_1.exchange_oid
+                    || s.cloid == placed_1.cloid)
         });
-        let still_1 = stops_after_2
-            .iter()
-            .any(|s| placed_1.exchange_oid.is_some() && s.exchange_oid == placed_1.exchange_oid);
-        ensure!(has_2 && !still_1, "safe stop replace read-back failed");
+        ensure!(
+            stops_after_2.iter().any(matches_replacement) && !still_1,
+            "safe stop replace read-back failed"
+        );
         report.stop_replace_verified = true;
 
         // Simulated restart/reconciliation over the same Testnet SQLite DB.
