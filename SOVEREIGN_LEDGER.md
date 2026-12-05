@@ -1234,3 +1234,11 @@ can no longer cause Hydra to cancel a matching replacement. When no
 visible stop matches, reconciliation preserves extras and holds entries
 while the replacement is verified. The regression places the valid
 replacement second in venue order.
+
+### Stop recovery compares the actual submitted trigger
+
+Hyperliquid stop placement and engine recovery use the same directional
+trigger normalization. Recovery compares it to the venue read-back so a
+valid rounded trigger does not look like an outdated order. Replacement
+read-back also checks the trigger before original protection can be
+canceled. The regression covers both directions and repeat normalization.

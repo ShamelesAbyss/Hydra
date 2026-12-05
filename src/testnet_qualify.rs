@@ -371,6 +371,7 @@ pub async fn run_testnet_scenario(
                 && s.reduce_only
                 && s.protective_side == stop_2.protective_side
                 && s.qty >= stop_2.qty
+                && s.trigger_price == placed_2.trigger_price
                 && (placed_2.exchange_oid.is_some() && s.exchange_oid == placed_2.exchange_oid
                     || s.cloid == placed_2.cloid)
         };
@@ -647,6 +648,16 @@ impl VenueAdapter for VenueBox {
     }
     async fn list_protective_stops(&self) -> Result<Vec<ProtectiveOrderSpec>> {
         self.0.list_protective_stops().await
+    }
+    async fn normalize_protective_trigger(
+        &self,
+        symbol: &str,
+        trigger: rust_decimal::Decimal,
+        side: Side,
+    ) -> Result<rust_decimal::Decimal> {
+        self.0
+            .normalize_protective_trigger(symbol, trigger, side)
+            .await
     }
     async fn place_protective_stop(
         &self,

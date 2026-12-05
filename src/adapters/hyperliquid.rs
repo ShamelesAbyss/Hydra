@@ -766,6 +766,29 @@ fn round_perp_price(px: f64, sz_decimals: u8, buy: bool) -> f64 {
     }
 }
 
+fn round_protective_trigger(
+    trigger: rust_decimal::Decimal,
+    sz_decimals: u8,
+    buy: bool,
+) -> Result<rust_decimal::Decimal> {
+    use rust_decimal::RoundingStrategy;
+    let px: f64 = trigger.to_string().parse()?;
+    anyhow::ensure!(px > 0.0 && px.is_finite(), "invalid protective trigger");
+    let magnitude = px.log10().floor() as i32;
+    let decimals = (4 - magnitude).clamp(0, 6_i32.saturating_sub(i32::from(sz_decimals))) as u32;
+    let strategy = if buy {
+        RoundingStrategy::ToNegativeInfinity
+    } else {
+        RoundingStrategy::ToPositiveInfinity
+    };
+    let rounded = trigger.round_dp_with_strategy(decimals, strategy);
+    anyhow::ensure!(
+        rounded > rust_decimal::Decimal::ZERO,
+        "protective trigger rounds to zero"
+    );
+    Ok(rounded)
+}
+
 /// Floor `value` to `dp` decimal places. Uses `floor` (not `round`) so we
 /// never accidentally bump a position above the requested risk-budget size.
 fn round_to_decimals(value: f64, dp: u8) -> f64 {
@@ -1387,6 +1410,15 @@ impl VenueAdapter for HyperliquidAdapter {
         Ok(out)
     }
 
+    async fn normalize_protective_trigger(
+        &self,
+        symbol: &str,
+        trigger: rust_decimal::Decimal,
+        side: crate::core::Side,
+    ) -> Result<rust_decimal::Decimal> {
+        round_protective_trigger(trigger, self.sz_decimals_for(symbol).await?, side.is_buy())
+    }
+
     async fn place_protective_stop(
         &self,
         spec: &crate::protective_orders::ProtectiveOrderSpec,
@@ -1425,7 +1457,8 @@ impl VenueAdapter for HyperliquidAdapter {
             dp,
             buy_to_close,
         );
-        let trig_px = round_perp_price(trig_f, dp, buy_to_close);
+        let normalized_trigger = round_protective_trigger(spec.trigger_price, dp, buy_to_close)?;
+        let trig_px = normalized_trigger.to_string().parse()?;
         let action = crate::hyperliquid_wire::TriggerOrderAction::reduce_only_stop(
             asset,
             buy_to_close,
@@ -1449,6 +1482,7 @@ impl VenueAdapter for HyperliquidAdapter {
             parsed.message
         );
         let mut acked = spec.clone();
+        acked.trigger_price = normalized_trigger;
         acked.exchange_oid = parsed.venue_order_id.and_then(|s| s.parse().ok());
         Ok(acked)
     }
@@ -1684,6 +1718,23 @@ mod tests {
         let rejected = parse_order_response(response(json!([{"error":"rejected"}])), "id").unwrap();
         assert!(!rejected.accepted);
         assert_eq!(rejected.filled_size, 0.0);
+    }
+
+    #[test]
+    fn protective_trigger_rounding_is_directional_and_idempotent() {
+        use rust_decimal::Decimal;
+        let requested = Decimal::new(123456, 2);
+        for (buy, expected) in [
+            (true, Decimal::new(12345, 1)),
+            (false, Decimal::new(12346, 1)),
+        ] {
+            let normalized = round_protective_trigger(requested, 2, buy).unwrap();
+            assert_eq!(normalized, expected);
+            assert_eq!(
+                round_protective_trigger(normalized, 2, buy).unwrap(),
+                normalized
+            );
+        }
     }
 
     #[test]

@@ -1418,6 +1418,18 @@ impl Engine {
                     crate::core::Side::Long => (entry * Decimal::new(98, 2)).round_dp(4),
                     crate::core::Side::Short => (entry * Decimal::new(102, 2)).round_dp(4),
                 });
+            let stop =
+                if let Some(venue) = self.venues.iter().find(|v| v.kind().as_str() == p.venue) {
+                    venue
+                        .normalize_protective_trigger(
+                            &p.symbol,
+                            stop,
+                            ProtectiveOrderManager::expected_protective_side(side),
+                        )
+                        .await?
+                } else {
+                    stop
+                };
             protected_positions.push(OpenProtectedPosition {
                 symbol: p.symbol.clone(),
                 owner_strategy: p.strategy.clone().unwrap_or_else(|| "unattributed".into()),
@@ -1514,6 +1526,7 @@ impl Engine {
                                         && stop.reduce_only
                                         && stop.protective_side == new_spec.protective_side
                                         && stop.qty >= new_spec.qty
+                                        && stop.trigger_price == new_spec.trigger_price
                                         && (placed.exchange_oid.is_some()
                                             && stop.exchange_oid == placed.exchange_oid
                                             || stop.cloid == placed.cloid)

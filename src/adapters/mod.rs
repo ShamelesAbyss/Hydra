@@ -159,6 +159,16 @@ pub trait VenueAdapter: Send + Sync {
         Ok(std::collections::BTreeMap::new())
     }
 
+    /// Return the trigger the venue will actually place for the requested stop.
+    async fn normalize_protective_trigger(
+        &self,
+        _symbol: &str,
+        trigger: rust_decimal::Decimal,
+        _side: crate::core::Side,
+    ) -> Result<rust_decimal::Decimal> {
+        Ok(trigger)
+    }
+
     /// Place a verified native `reduce_only: true` exchange protective stop order.
     async fn place_protective_stop(
         &self,
