@@ -1505,23 +1505,36 @@ impl Engine {
                     mutated = true;
                     if let Some(idx) = venue_idx_for(&new_spec.symbol) {
                         // Safe ordering: place & verify new stop BEFORE canceling old stop.
-                        match self.venues[idx].place_protective_stop(new_spec).await {
-                            Ok(_) => {
-                                if self.venues[idx]
-                                    .cancel_protective_stop(
-                                        &new_spec.symbol,
-                                        *replace_exchange_oid,
-                                        old_cloid,
-                                    )
-                                    .await
-                                    .is_err()
-                                {
-                                    failed_syms.insert(new_spec.symbol.clone());
-                                }
-                            }
-                            Err(_) => {
-                                failed_syms.insert(new_spec.symbol.clone());
-                            }
+                        let venue = &self.venues[idx];
+                        let verified_replacement = match venue.place_protective_stop(new_spec).await
+                        {
+                            Ok(placed) => venue.list_protective_stops().await.is_ok_and(|stops| {
+                                stops.iter().any(|stop| {
+                                    stop.symbol.eq_ignore_ascii_case(&new_spec.symbol)
+                                        && stop.reduce_only
+                                        && stop.protective_side == new_spec.protective_side
+                                        && stop.qty >= new_spec.qty
+                                        && (placed.exchange_oid.is_some()
+                                            && stop.exchange_oid == placed.exchange_oid
+                                            || stop.cloid == placed.cloid)
+                                        && !(replace_exchange_oid.is_some()
+                                            && stop.exchange_oid == *replace_exchange_oid
+                                            || stop.cloid == *old_cloid)
+                                })
+                            }),
+                            Err(_) => false,
+                        };
+                        if !verified_replacement
+                            || venue
+                                .cancel_protective_stop(
+                                    &new_spec.symbol,
+                                    *replace_exchange_oid,
+                                    old_cloid,
+                                )
+                                .await
+                                .is_err()
+                        {
+                            failed_syms.insert(new_spec.symbol.clone());
                         }
                     } else {
                         failed_syms.insert(new_spec.symbol.clone());

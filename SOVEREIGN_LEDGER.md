@@ -1217,3 +1217,11 @@ with the expected side and sufficient quantity before removing the
 original. The controlled transport acknowledges a replacement without
 showing it in read-back. The proof fails and leaves the original stop
 and its position in place.
+
+### The supervised engine verifies stop replacement before cancellation
+
+Engine recovery now requires independent venue read-back of a distinct,
+reduce-only replacement on the expected side with enough quantity.
+A missing replacement or read-back error keeps the old stop and holds
+new entries. A controlled engine acceptance case forces an acknowledged
+replacement to be absent from the venue list and checks both results.

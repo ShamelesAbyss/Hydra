@@ -698,6 +698,31 @@ async fn controlled_transport_pilot_full_assembly_settlement_learning_recovery_a
         .iter()
         .any(|s| s.symbol == "BTC" && s.reduce_only));
 
+    let original = {
+        let mut venue_state = st.lock().unwrap();
+        venue_state.hide_replacement_stop = true;
+        let original = venue_state.stops[0].clone();
+        venue_state.stops[0].trigger_price *= Decimal::new(99, 2);
+        original
+    };
+    let replacement = engine.reconcile_protective_orders().await.unwrap();
+    assert!(!replacement.protection_verified);
+    assert!(replacement.halt_new_entries);
+    {
+        let mut venue_state = st.lock().unwrap();
+        assert_eq!(venue_state.stops.len(), 1);
+        assert_eq!(venue_state.stops[0].exchange_oid, original.exchange_oid);
+        venue_state.stops[0] = original;
+        venue_state.hide_replacement_stop = false;
+    }
+    assert!(
+        engine
+            .reconcile_protective_orders()
+            .await
+            .unwrap()
+            .protection_verified
+    );
+
     // Advance mid past take-profit & inject genuine USDC funding payment (-$0.20).
     let open = storage.list_open_positions().unwrap();
     assert_eq!(open.len(), 1);
