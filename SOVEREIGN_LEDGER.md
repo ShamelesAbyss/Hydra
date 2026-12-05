@@ -1287,3 +1287,13 @@ proof quantity settles. Missing fees, funding coverage or an unverified
 PnL convention leave a separate settlement hold. The existing functional
 proof gate retains its fill, protection and cleanup meaning. v3.0.0 still
 requires exchange-backed financial settlement evidence.
+
+### Settlement corroborates exchange-reported PnL per fill
+
+An unverified exchange PnL convention no longer holds a fully matched
+exit when its reported PnL exactly matches one of the independent
+price-derived values, before or after the known exit fee. This comparison
+does not assign a global venue convention. Partial attribution, missing
+fees, ambiguous values or disagreements retain the existing holds.
+Verified net PnL still subtracts attributed entry and exit fees and
+includes only covered funding.

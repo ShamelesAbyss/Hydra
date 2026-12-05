@@ -458,10 +458,23 @@ impl SettlementEngine {
                 {
                     holds.insert(SettlementHoldReason::MissingFundingCoverage);
                 }
-                if fill.pnl_convention == PnlConvention::Unverified
-                    && fill.closed_pnl_usdc.is_some()
+                if let (PnlConvention::Unverified, Some(reported_pnl)) =
+                    (fill.pnl_convention, fill.closed_pnl_usdc)
                 {
-                    holds.insert(SettlementHoldReason::UnverifiedPnlConvention);
+                    // The fill's own reported value may corroborate independently
+                    // reconstructed gross PnL, before or after its known exit fee.
+                    // A partial attribution cannot establish what the venue reported.
+                    let corroborated = matched_qty_total == fill.quantity
+                        && fee_val.is_some_and(|exit_fee| {
+                            let matches_gross = reported_pnl == weighted_gross_pnl;
+                            let matches_after_exit_fee = weighted_gross_pnl
+                                .checked_sub(exit_fee)
+                                .is_some_and(|net| reported_pnl == net);
+                            matches_gross != matches_after_exit_fee
+                        });
+                    if !corroborated {
+                        holds.insert(SettlementHoldReason::UnverifiedPnlConvention);
+                    }
                 }
                 // Check for any funding records inside the trade span with unknown payment or non-USDC token
                 for fp in &ordered_funding {
@@ -1198,6 +1211,60 @@ mod tests {
                 amount: a,
             }),
             timestamp_ms: ts,
+        }
+    }
+
+    #[test]
+    fn unverified_exchange_pnl_requires_exact_full_fill_corroboration() {
+        for (reported_pnl, close_qty, verified) in [
+            (100, 1, true),
+            (96, 1, true),
+            (97, 1, false),
+            (100, 2, false),
+        ] {
+            let mut engine = SettlementEngine::new();
+            engine
+                .record_funding_coverage(FundingCoverageWindow {
+                    symbol: "BTC".into(),
+                    start_ms: 1_000,
+                    end_ms: 10_000,
+                    complete: true,
+                })
+                .unwrap();
+            let entry = mk_fill(
+                "in",
+                1,
+                FillSide::Buy,
+                1,
+                1_000,
+                Some(Decimal::from(3)),
+                2_000,
+            );
+            let mut exit = mk_fill(
+                "out",
+                2,
+                FillSide::Sell,
+                close_qty,
+                1_100,
+                Some(Decimal::from(4)),
+                3_000,
+            );
+            exit.closed_pnl_usdc = Some(Decimal::from(reported_pnl));
+            exit.pnl_convention = PnlConvention::Unverified;
+            engine.ingest_fill(entry, Some("fixture")).unwrap();
+            engine.ingest_fill(exit, None).unwrap();
+            let trades = engine.settle_all().unwrap();
+            let trade = &trades[0];
+            assert_eq!(
+                trade.verified_net_pnl_usdc,
+                verified.then_some(Decimal::from(93))
+            );
+            assert_eq!(
+                trade
+                    .holds
+                    .contains(&SettlementHoldReason::UnverifiedPnlConvention),
+                !verified
+            );
         }
     }
 
